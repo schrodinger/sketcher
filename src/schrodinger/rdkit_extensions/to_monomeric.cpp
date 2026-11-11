@@ -2304,6 +2304,50 @@ auto make_atomistic_mol = [](auto& input_mol) {
     return new_atomistic_mol;
 };
 
+/**
+ * Identify and order the monomers in mol for addResidueInfo() and
+ * getMonomers().
+ *
+ * Complex mode is used only if a full conversion to monomeric fails without
+ * it. Zero-order bonds are removed first, so that, for example, metal ions
+ * coordinated by several side chains don't join those side chains together.
+ * Atom indices in the returned atomistic molecule match those in mol.
+ */
+std::pair<RDKit::RWMol, std::vector<MonomerMatch>>
+identifyAndOrderMonomers(const RDKit::ROMol& mol)
+{
+    // Try a full conversion to monomeric and discard the result, just to see
+    // if complex_mode is required.
+    bool complex_mode = false;
+    try {
+        auto test_atomistic_mol = make_atomistic_mol(mol);
+        static_cast<void>(
+            smartsBasedToMonomeric(test_atomistic_mol, complex_mode));
+    } catch (std::runtime_error&) {
+        complex_mode = true;
+    }
+    auto atomistic_mol = make_atomistic_mol(mol);
+
+    std::vector<MonomerMatch> monomers;
+    identifyMonomers(atomistic_mol, monomers, complex_mode);
+
+    std::vector<Linkage> linkages;
+    detectLinkages(atomistic_mol, monomers, linkages);
+    orderMonomers(atomistic_mol, monomers, linkages);
+    return {std::move(atomistic_mol), std::move(monomers)};
+}
+
+std::vector<std::vector<unsigned int>>
+getMonomerAtomIndices(const std::vector<MonomerMatch>& monomers)
+{
+    std::vector<std::vector<unsigned int>> monomers_indices;
+    monomers_indices.reserve(monomers.size());
+    for (const auto& monomer : monomers) {
+        monomers_indices.push_back(monomer.atom_indices);
+    }
+    return monomers_indices;
+}
+
 } // unnamed namespace
 
 boost::shared_ptr<RDKit::RWMol> toMonomeric(const RDKit::ROMol& mol,
@@ -2393,7 +2437,7 @@ RDKit::AtomMonomerInfo* addResidueInfoToAtom(RDKit::Atom& atom, int res_num,
     return atom.getMonomerInfo();
 }
 
-void addResidueInfo(RDKit::ROMol& mol)
+std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
 {
     using namespace RDKit::v2::SmilesParse;
 
@@ -2407,24 +2451,7 @@ void addResidueInfo(RDKit::ROMol& mol)
 
     const auto& db = MonomerDatabase::instance();
 
-    // Try a full conversion to monomeric and discard the result, just to see
-    // if complex_mode is required.
-    bool complex_mode = false;
-    try {
-        auto test_atomistic_mol = make_atomistic_mol(mol);
-        static_cast<void>(
-            smartsBasedToMonomeric(test_atomistic_mol, complex_mode));
-    } catch (std::runtime_error&) {
-        complex_mode = true;
-    }
-    auto atomistic_mol = make_atomistic_mol(mol);
-
-    std::vector<MonomerMatch> monomers;
-    identifyMonomers(atomistic_mol, monomers, complex_mode);
-
-    std::vector<Linkage> linkages;
-    detectLinkages(atomistic_mol, monomers, linkages);
-    orderMonomers(atomistic_mol, monomers, linkages);
+    auto [atomistic_mol, monomers] = identifyAndOrderMonomers(mol);
 
     // First pass: count monomers per chain to identify single-monomer chains.
     std::map<int, int> monomers_per_chain;
@@ -2537,23 +2564,13 @@ void addResidueInfo(RDKit::ROMol& mol)
             }
         }
     }
+    return getMonomerAtomIndices(monomers);
 }
 
 std::vector<std::vector<unsigned int>> getMonomers(const RDKit::ROMol& mol)
 {
-    RDKit::RWMol atomistic_mol(mol);
-    // Set reference index for SMILES fragments
-    for (auto at : atomistic_mol.atoms()) {
-        at->setProp(REFERENCE_IDX, at->getIdx());
-    }
-    std::vector<MonomerMatch> monomers;
-    identifyMonomers(atomistic_mol, monomers, /*complex_mode=*/false);
-
-    std::vector<std::vector<unsigned int>> monomers_indices;
-    for (auto& monomer : monomers) {
-        monomers_indices.push_back(std::move(monomer.atom_indices));
-    }
-    return monomers_indices;
+    auto [atomistic_mol, monomers] = identifyAndOrderMonomers(mol);
+    return getMonomerAtomIndices(monomers);
 }
 
 } // namespace rdkit_extensions

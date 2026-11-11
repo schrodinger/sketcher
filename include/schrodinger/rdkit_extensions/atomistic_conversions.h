@@ -35,9 +35,10 @@ RDKIT_EXTENSIONS_API boost::shared_ptr<RDKit::RWMol>
 toMonomeric(const RDKit::ROMol& atomistic_mol, bool try_residue_info = true);
 
 /**
- * Identify monomers within an atomistic molecule
+ * Identify monomers within an atomistic molecule, using the same search as
+ * addResidueInfo(), but without modifying the molecule.
  *
- * For testing purposes.
+ * @return atom indices of each monomer
  */
 RDKIT_EXTENSIONS_API std::vector<std::vector<unsigned int>>
 getMonomers(const RDKit::ROMol& mol);
@@ -64,9 +65,12 @@ toAtomistic(const RDKit::ROMol& monomer_mol);
  * containing more than one monomer; single-monomer chains are assigned a space
  * character as the chain ID. Residue numbers start from 1 for each chain.
  *
+ * @return atom indices of each monomer, in the order in which residue numbers
+ * were assigned
  * @throw std::runtime_error if atomistic_mol has graph hydrogens.
  */
-RDKIT_EXTENSIONS_API void addResidueInfo(RDKit::ROMol& atomistic_mol);
+RDKIT_EXTENSIONS_API std::vector<std::vector<unsigned int>>
+addResidueInfo(RDKit::ROMol& atomistic_mol);
 
 } // namespace rdkit_extensions
 } // namespace schrodinger
