@@ -54,6 +54,8 @@ static constexpr const char* REFERENCE_IDX{"referenceIndex"};
 static constexpr const char* ATTACH_NUM{
     "attachNumber"}; // Whether an atom corresponds to R1, R2, or R3
 static constexpr const char* HELM_SYMBOL{"helmSymbol"};
+// Atoms of overlapping candidate monomers that were rejected
+static constexpr const char* CONTESTED{"contestedMonomerAtom"};
 
 static constexpr int MIN_ATTCHPTS = 2;
 static constexpr int SIDECHAIN_ATTCHPT = 8;
@@ -152,6 +154,68 @@ bool alreadyMatched(const RDKit::ROMol& mol, const RDKit::MatchVectType& match)
     return false;
 }
 
+// Return the atoms in the match, other than the terminal attachment point
+// (the R1 of the next monomer, which may be shared), that already belong to a
+// monomer.
+std::vector<unsigned int>
+findOverlappingAtoms(const RDKit::ROMol& mol, const ResidueQuery& query,
+                     const RDKit::MatchVectType& match)
+{
+    std::vector<unsigned int> overlapping_atoms;
+    for (const auto& [query_idx, atom_idx] : match) {
+        if (query.attch_map[query_idx] != TERMINAL_ATTCHPT &&
+            mol.getAtomWithIdx(atom_idx)->hasProp(MONOMER_IDX)) {
+            overlapping_atoms.push_back(atom_idx);
+        }
+    }
+    return overlapping_atoms;
+}
+
+// Return whether the match, other than its terminal attachment point, includes
+// an atom of a rejected overlapping match.
+bool hasContestedAtom(const RDKit::ROMol& mol, const ResidueQuery& query,
+                      const RDKit::MatchVectType& match)
+{
+    for (const auto& [query_idx, atom_idx] : match) {
+        if (query.attch_map[query_idx] != TERMINAL_ATTCHPT &&
+            mol.getAtomWithIdx(atom_idx)->hasProp(CONTESTED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Remove a monomer, marking its atoms as contested, and renumber the monomers
+// after it.
+void removeMonomer(
+    RDKit::ROMol& mol, std::vector<MonomerMatch>& monomers,
+    std::unordered_map<unsigned int, unsigned int>& sidechain_attch_pts,
+    unsigned int monomer_idx)
+{
+    for (auto atom_idx : monomers[monomer_idx].atom_indices) {
+        auto atom = mol.getAtomWithIdx(atom_idx);
+        atom->clearProp(MONOMER_IDX);
+        atom->clearProp(ATTACH_NUM);
+        atom->setProp(CONTESTED, true);
+    }
+    monomers.erase(monomers.begin() + monomer_idx);
+
+    for (auto atom : mol.atoms()) {
+        unsigned int idx;
+        if (atom->getPropIfPresent(MONOMER_IDX, idx) && idx > monomer_idx) {
+            atom->setProp<unsigned int>(MONOMER_IDX, idx - 1);
+        }
+    }
+    std::unordered_map<unsigned int, unsigned int> renumbered_attch_pts;
+    for (const auto& [idx, attch_atom_idx] : sidechain_attch_pts) {
+        if (idx != monomer_idx) {
+            renumbered_attch_pts[idx > monomer_idx ? idx - 1 : idx] =
+                attch_atom_idx;
+        }
+    }
+    sidechain_attch_pts = std::move(renumbered_attch_pts);
+}
+
 // Add a dummy atom connected to atom_idxs via single bond.
 void addDummyAtom(RDKit::RWMol& mol_fragment, unsigned int atom_idx)
 {
@@ -244,11 +308,18 @@ std::optional<MonomerID> findHelmSymbol(const RDKit::ROMol& atomistic_mol,
  * Function that takes the SMARTS query and atomistic molecule and adds the atom
  * indices of the matches to the monomers vector
  *
+ * A match that overlaps an earlier match (e.g. two candidate residues sharing
+ * a backbone nitrogen or a beta carbon) throws, which makes toMonomeric() retry
+ * in complex mode, or fail. If reject_overlapping is true, all the overlapping
+ * matches are rejected instead, leaving their atoms to be grouped with the
+ * remaining atoms. As no candidate is preferred, the result doesn't depend on
+ * the order of the matches.
  */
 void addMatchesToMonomers(
     const ResidueQuery& query, RDKit::ROMol& atomistic_mol,
     std::vector<MonomerMatch>& monomers,
-    std::unordered_map<unsigned int, unsigned int>& sidechain_attch_pts)
+    std::unordered_map<unsigned int, unsigned int>& sidechain_attch_pts,
+    bool reject_overlapping)
 {
     // Set a final function check that ensures the entire match has not
     // already been accounted for by a previous SMARTS search.
@@ -260,17 +331,43 @@ void addMatchesToMonomers(
         if (alreadyMatched(atomistic_mol, match)) {
             continue;
         }
+        auto overlapping_atoms =
+            findOverlappingAtoms(atomistic_mol, query, match);
+        if (!overlapping_atoms.empty() && !reject_overlapping) {
+            throw std::runtime_error(
+                fmt::format("Atom {} belongs to more than 1 monomer",
+                            overlapping_atoms.front()));
+        }
+        if (!overlapping_atoms.empty() ||
+            hasContestedAtom(atomistic_mol, query, match)) {
+            PRINT("reject overlapping match {}: {}\n", query.name,
+                  fmt::join(match, " "));
+            std::set<unsigned int> overlapping_monomers;
+            for (auto atom_idx : overlapping_atoms) {
+                overlapping_monomers.insert(
+                    atomistic_mol.getAtomWithIdx(atom_idx)
+                        ->getProp<unsigned int>(MONOMER_IDX));
+            }
+            // Remove from the end, so the remaining indices stay valid
+            for (auto it = overlapping_monomers.rbegin();
+                 it != overlapping_monomers.rend(); ++it) {
+                removeMonomer(atomistic_mol, monomers, sidechain_attch_pts,
+                              *it);
+            }
+            for (const auto& [query_idx, atom_idx] : match) {
+                if (query.attch_map[query_idx] != TERMINAL_ATTCHPT) {
+                    atomistic_mol.getAtomWithIdx(atom_idx)->setProp(CONTESTED,
+                                                                    true);
+                }
+            }
+            continue;
+        }
         PRINT("match {}: {}\n", query.name, fmt::join(match, " "));
         MonomerMatch monomer;
         auto monomer_idx = monomers.size();
         for (const auto& [query_idx, atom_idx] : match) {
             auto atom = atomistic_mol.getAtomWithIdx(atom_idx);
             auto map_no = query.attch_map[query_idx];
-            if (map_no != TERMINAL_ATTCHPT && atom->hasProp(MONOMER_IDX)) {
-                // This shouldn't happen, sanity check
-                throw std::runtime_error(fmt::format(
-                    "Atom {} belongs to more than 1 monomer", atom->getIdx()));
-            }
 
             // Map number TERMINAL_ATTCHPT corresponds to the R1 in the next
             // monomer, so do not add it if it is present *unless* it is an
@@ -1091,7 +1188,8 @@ void checkBackboneAttachmentPointsUsedOnce(const std::vector<Linkage>& linkages)
  * monomer.
  */
 void identifyMonomers(RDKit::RWMol& atomistic_mol,
-                      std::vector<MonomerMatch>& monomers, bool complex_mode)
+                      std::vector<MonomerMatch>& monomers, bool complex_mode,
+                      bool reject_overlapping = false)
 {
     // Approach for identifying monomers:
     // 1. Find all matches with SMARTS queries for amino acids
@@ -1115,15 +1213,15 @@ void identifyMonomers(RDKit::RWMol& atomistic_mol,
         auto& db = MonomerDatabase::instance();
         for (auto& query : db.getComplexMonomerQueries()) {
             addMatchesToMonomers(query, atomistic_mol, monomers,
-                                 sidechain_attch_pts);
+                                 sidechain_attch_pts, reject_overlapping);
         }
     }
     addMatchesToMonomers(CYSTEINE_QUERY, atomistic_mol, monomers,
-                         sidechain_attch_pts);
+                         sidechain_attch_pts, reject_overlapping);
     addMatchesToMonomers(GENERIC_AMINO_ACID_QUERY, atomistic_mol, monomers,
-                         sidechain_attch_pts);
+                         sidechain_attch_pts, reject_overlapping);
     addMatchesToMonomers(GLYCINE_AMINO_ACID_QUERY, atomistic_mol, monomers,
-                         sidechain_attch_pts);
+                         sidechain_attch_pts, reject_overlapping);
 
     // Add sidechains to monomers (if not specified in the above queries)
     for (const auto& [monomer_idx, sidechain_attach] : sidechain_attch_pts) {
@@ -1131,6 +1229,10 @@ void identifyMonomers(RDKit::RWMol& atomistic_mol,
                               sidechain_attach);
     }
     groupRemainingAtoms(atomistic_mol, monomers);
+
+    for (auto atom : atomistic_mol.atoms()) {
+        atom->clearProp(CONTESTED);
+    }
 
     // Every atom should belong to a monomer
     for (const auto& atom : atomistic_mol.atoms()) {
@@ -2309,9 +2411,11 @@ auto make_atomistic_mol = [](auto& input_mol) {
  * getMonomers().
  *
  * Complex mode is used only if a full conversion to monomeric fails without
- * it. Zero-order bonds are removed first, so that, for example, metal ions
- * coordinated by several side chains don't join those side chains together.
- * Atom indices in the returned atomistic molecule match those in mol.
+ * it. In complex mode, overlapping candidate monomers are rejected rather than
+ * throwing, since only residue information is needed, not a valid HELM
+ * (SHARED-12759). Zero-order bonds are removed first, so that, for example,
+ * metal ions coordinated by several side chains don't join those side chains
+ * together. Atom indices in the returned atomistic molecule match those in mol.
  */
 std::pair<RDKit::RWMol, std::vector<MonomerMatch>>
 identifyAndOrderMonomers(const RDKit::ROMol& mol)
@@ -2329,7 +2433,8 @@ identifyAndOrderMonomers(const RDKit::ROMol& mol)
     auto atomistic_mol = make_atomistic_mol(mol);
 
     std::vector<MonomerMatch> monomers;
-    identifyMonomers(atomistic_mol, monomers, complex_mode);
+    identifyMonomers(atomistic_mol, monomers, complex_mode,
+                     /*reject_overlapping=*/complex_mode);
 
     std::vector<Linkage> linkages;
     detectLinkages(atomistic_mol, monomers, linkages);
