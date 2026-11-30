@@ -344,9 +344,7 @@ generate_git_patch_command(
   rdkit_static_build.patch
   rdkit_molecular_templates_pr_29.patch
   rdkit_pr_9639.patch
-  rdkit_pr_9659.patch
-  rdkit_pr_9782_9839.patch
-  rdkit_fix_maeparser_include.patch)
+  rdkit_pr_9877.patch)
 
 if(WIN32)
   set(RDKIT_INSTALL_STATIC_LIBS_VAL ON)
