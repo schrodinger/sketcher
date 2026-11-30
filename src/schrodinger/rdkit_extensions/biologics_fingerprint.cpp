@@ -15,8 +15,10 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -29,6 +31,30 @@ namespace schrodinger::rdkit_extensions::fingerprint
 namespace
 {
 
+constexpr size_t LENGTH_LANE_COUNT = 8;
+
+/** @brief Layout of the shared Bloom prefix and reserved length region. */
+struct FingerprintLayout {
+    size_t length_offset;
+    size_t length_size;
+    size_t length_limit;
+};
+
+/** @brief Reserves up to one quarter of the fingerprint for length lanes. */
+FingerprintLayout
+compute_fingerprint_layout(const BiologicsFingerprintConfig& config)
+{
+    if (config.fp_size == 0 ||
+        config.fp_size > std::numeric_limits<unsigned int>::max()) {
+        throw std::invalid_argument(
+            "Fingerprint size must be between 1 and UINT_MAX");
+    }
+    const auto limit = std::min<size_t>(
+        config.length_limit, config.fp_size / (4 * LENGTH_LANE_COUNT));
+    const auto length_size = LENGTH_LANE_COUNT * limit;
+    return {config.fp_size - length_size, length_size, limit};
+}
+
 /**
  * @brief Bloom Filter interface for hashing fingerprint features.
  * * PERFORMANCE NOTES:
@@ -38,20 +64,31 @@ class BloomFilter
 {
   private:
     ExplicitBitVect m_bitset;
-    const size_t m_num_bits;
+    const FingerprintLayout m_layout;
     uint32_t k_hashes;
 
   public:
     /**
      * @brief Constructor
-     * @param m Total bits (suggested: 10 * expected_elements for 1% FPR).
+     * @param layout Shared Bloom prefix and reserved length region.
      * @param k Number of hashes (suggested: 7 for 1% FPR).
      */
-    explicit BloomFilter(size_t m, uint32_t k) :
-        m_bitset(m),
-        m_num_bits(m),
+    explicit BloomFilter(const FingerprintLayout& layout, uint32_t k) :
+        m_bitset(layout.length_offset + layout.length_size),
+        m_layout(layout),
         k_hashes(k)
     {
+    }
+
+    /** @brief Sets a clipped unary prefix in a lane excluded from hashing. */
+    void update_length(size_t lane, size_t count)
+    {
+        const auto offset =
+            m_layout.length_offset + lane * m_layout.length_limit;
+        const auto limit = std::min(count, m_layout.length_limit);
+        for (size_t index = 0; index < limit; ++index) {
+            m_bitset.setBit(offset + index);
+        }
     }
 
     /**
@@ -64,7 +101,7 @@ class BloomFilter
         size_t h2 = boost::hash_value(item); // Or a different seed
         for (uint32_t i = 0; i < k_hashes; ++i) {
             // Kirsch-Mitzenmacher Optimization: h(i) = h1 + i * h2
-            m_bitset.setBit((h1 + i * h2) % m_num_bits);
+            m_bitset.setBit((h1 + i * h2) % m_layout.length_offset);
         }
     }
     void update(const fmt::memory_buffer& item)
@@ -88,6 +125,66 @@ std::string get_polymer_type(const RDKit::Atom* atom)
     // Get biologics type ID and strip trailing digits
     std::string polymer_id = get_polymer_id(atom);
     return polymer_id.substr(0, polymer_id.find_first_of("0123456789"));
+}
+
+/** @brief Returns the first lane of the polymer's total/component pair. */
+size_t get_length_lane(std::string_view polymer_type)
+{
+    if (polymer_type == "PEPTIDE") {
+        return 0;
+    }
+    if (polymer_type == "RNA") {
+        return 2;
+    }
+    if (polymer_type == "CHEM") {
+        return 4;
+    }
+    return 6;
+}
+
+/** @brief Counts monomers and measures the largest same-type backbone
+ * components. */
+std::array<size_t, LENGTH_LANE_COUNT>
+compute_length_bounds(const RDKit::ROMol& mol)
+{
+    std::array<size_t, LENGTH_LANE_COUNT> counts{};
+    std::vector<std::string> types(mol.getNumAtoms());
+    for (const auto* atom : mol.atoms()) {
+        auto& type = types[atom->getIdx()];
+        type = get_polymer_type(atom);
+        ++counts[get_length_lane(type)];
+    }
+
+    std::vector<bool> visited(mol.getNumAtoms(), false);
+    std::vector<unsigned int> pending;
+    for (const auto* atom : mol.atoms()) {
+        const auto start = atom->getIdx();
+        if (visited[start]) {
+            continue;
+        }
+        visited[start] = true;
+        pending.push_back(start);
+        size_t component_size = 0;
+        while (!pending.empty()) {
+            const auto current = pending.back();
+            pending.pop_back();
+            ++component_size;
+            for (const auto* bond :
+                 mol.atomBonds(mol.getAtomWithIdx(current))) {
+                const auto neighbor = bond->getOtherAtomIdx(current);
+                std::string linkage;
+                if (!visited[neighbor] && types[neighbor] == types[current] &&
+                    bond->getPropIfPresent(LINKAGE, linkage) &&
+                    linkage == BACKBONE_LINKAGE) {
+                    visited[neighbor] = true;
+                    pending.push_back(neighbor);
+                }
+            }
+        }
+        auto& maximum = counts[get_length_lane(types[start]) + 1];
+        maximum = std::max(maximum, component_size);
+    }
+    return counts;
 }
 
 /**
@@ -341,8 +438,8 @@ generate_biologics_fingerprint(const RDKit::ROMol& mol,
     // we want to limit the supported feature for now
     check_unsupported_features(mol);
 
-    // this interface will be used to do the hashing
-    BloomFilter bloom_filter{config.fp_size, config.num_hashes};
+    const auto layout = compute_fingerprint_layout(config);
+    BloomFilter bloom_filter{layout, config.num_hashes};
 
     // Reusable buffer for building keys
     fmt::memory_buffer key_buffer;
@@ -379,6 +476,12 @@ generate_biologics_fingerprint(const RDKit::ROMol& mol,
         }
     }
 
+    if (layout.length_limit != 0) {
+        const auto counts = compute_length_bounds(mol);
+        for (size_t lane = 0; lane < counts.size(); ++lane) {
+            bloom_filter.update_length(lane, counts[lane]);
+        }
+    }
     return bloom_filter.get_bitset();
 }
 
