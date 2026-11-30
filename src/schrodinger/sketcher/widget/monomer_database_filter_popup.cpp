@@ -249,9 +249,8 @@ void MonomerDatabaseFilterPopup::updateNaturalAnalogCombo()
     }
     const auto analog = m_filter.getNaturalAnalog();
     if (analog == NaturalAnalogFilter::SPECIFIC) {
-        // The specific analog is always one of the choices, since it can only
-        // be chosen from this combo box and the filter forgets it when the
-        // user switches between Peptide and Nucleic acid
+        // MonomerDatabaseFilter guarantees that the specific analog is one of
+        // its natural analog choices, which are this combo box's items
         int index = combo->findText(
             QString::fromStdString(m_filter.getSpecificNaturalAnalog()));
         assert(index >= 0);

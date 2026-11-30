@@ -278,6 +278,15 @@ void MonomerDatabaseFilter::setNaturalAnalog(NaturalAnalogFilter analog,
     if (!isNaturalAnalogApplicable()) {
         return;
     }
+    if (analog == NaturalAnalogFilter::SPECIFIC) {
+        const auto choices = getNaturalAnalogChoices();
+        const bool is_choice =
+            std::ranges::find(choices, specific) != choices.end();
+        assert(is_choice);
+        if (!is_choice) {
+            return;
+        }
+    }
     m_natural_analog = analog;
     m_specific_natural_analog =
         analog == NaturalAnalogFilter::SPECIFIC ? std::move(specific) : "";

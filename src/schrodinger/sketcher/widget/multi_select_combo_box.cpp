@@ -11,6 +11,7 @@
 #include <QListView>
 #include <QMouseEvent>
 #include <QPalette>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStringList>
@@ -103,6 +104,14 @@ MultiSelectComboBox::MultiSelectComboBox(QWidget* parent) : QComboBox(parent)
     // itself in response to it.
     view()->installEventFilter(this);
     view()->viewport()->installEventFilter(this);
+    // A release that isn't over the viewport goes to whichever of the
+    // dropdown's widgets is under the cursor, or to the dropdown's container
+    // (the view's parent) if none is. Releases over the view's frame and the
+    // container's other children propagate to the container, but the view's
+    // scroll bar accepts them, so watch both to see every release that ends a
+    // press on the combo box.
+    view()->parentWidget()->installEventFilter(this);
+    view()->verticalScrollBar()->installEventFilter(this);
     // Draw each item with a standard checkbox indicator, the same size as a
     // QCheckBox's, regardless of the style. Styles that draw the dropdown like
     // a menu, such as Fusion (which the WASM build uses), otherwise draw each
@@ -265,31 +274,58 @@ bool MultiSelectComboBox::handleDropdownKeyPress(QKeyEvent* event)
     return true;
 }
 
-void MultiSelectComboBox::handleDropdownMouseRelease(QMouseEvent* event)
+void MultiSelectComboBox::handleDropdownMouseMove(QMouseEvent* event)
 {
-    const int row = view()->indexAt(event->position().toPoint()).row();
-    if (m_dropdown_opened_by_press) {
-        // The button was pressed on the combo box and then released over the
-        // dropdown
-        if (row >= 0 && event->button() == Qt::LeftButton &&
-            isDragRelease(event)) {
-            toggleItemByUser(row);
-        }
-    } else if (row >= 0 && row == m_pressed_row) {
-        toggleItemByUser(row);
+    if (!m_dropdown_opened_by_press) {
+        return;
     }
-    m_pressed_row = -1;
-    m_dropdown_opened_by_press = false;
-}
-
-bool MultiSelectComboBox::isDragRelease(QMouseEvent* event) const
-{
-    const auto* style_hints = QGuiApplication::styleHints();
+    // As in QComboBox, moving back towards the press doesn't undo a move away
+    // from it
     const auto distance =
         (event->globalPosition() - m_opening_press_pos).manhattanLength();
-    return distance >= style_hints->startDragDistance() ||
+    if (distance >= QGuiApplication::styleHints()->startDragDistance()) {
+        m_opening_press_moved_away = true;
+    }
+}
+
+void MultiSelectComboBox::handleDropdownMouseRelease(QMouseEvent* event)
+{
+    // Only the left button toggles items, and releasing another button
+    // doesn't end a left button press
+    if (event->button() != Qt::LeftButton) {
+        return;
+    }
+    const int row = view()->indexAt(event->position().toPoint()).row();
+    // The button was either pressed on the combo box and then released over
+    // the dropdown, or pressed and released in the dropdown
+    const bool toggle =
+        row >= 0 &&
+        (m_dropdown_opened_by_press ? isDragRelease() : row == m_pressed_row);
+    resetPressState();
+    if (toggle) {
+        toggleItemByUser(row);
+    }
+}
+
+void MultiSelectComboBox::handleMouseReleaseOutsideViewport(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        resetPressState();
+    }
+}
+
+void MultiSelectComboBox::resetPressState()
+{
+    m_pressed_row = -1;
+    m_dropdown_opened_by_press = false;
+    m_opening_press_moved_away = false;
+}
+
+bool MultiSelectComboBox::isDragRelease() const
+{
+    return m_opening_press_moved_away ||
            m_opening_press_timer.elapsed() >=
-               style_hints->mouseDoubleClickInterval();
+               QGuiApplication::styleHints()->mouseDoubleClickInterval();
 }
 
 void MultiSelectComboBox::mousePressEvent(QMouseEvent* event)
@@ -303,6 +339,12 @@ void MultiSelectComboBox::mousePressEvent(QMouseEvent* event)
     m_handling_left_press = false;
 }
 
+void MultiSelectComboBox::mouseReleaseEvent(QMouseEvent* event)
+{
+    handleMouseReleaseOutsideViewport(event);
+    QComboBox::mouseReleaseEvent(event);
+}
+
 bool MultiSelectComboBox::eventFilter(QObject* watched, QEvent* event)
 {
     auto* item_view = view();
@@ -311,25 +353,40 @@ bool MultiSelectComboBox::eventFilter(QObject* watched, QEvent* event)
             case QEvent::MouseButtonPress:
             case QEvent::MouseButtonDblClick: {
                 auto* mouse_event = static_cast<QMouseEvent*>(event);
-                m_pressed_row =
-                    item_view->indexAt(mouse_event->position().toPoint()).row();
-                m_dropdown_opened_by_press = false;
+                if (mouse_event->button() == Qt::LeftButton) {
+                    // The left button must have been released since any
+                    // earlier left button press
+                    resetPressState();
+                    m_pressed_row =
+                        item_view->indexAt(mouse_event->position().toPoint())
+                            .row();
+                }
                 // Let a single press through so that the view can make the
                 // pressed row current, but swallow a double-click so that it
                 // can't toggle the item on its own
                 return event->type() == QEvent::MouseButtonDblClick;
             }
+            case QEvent::MouseMove:
+                handleDropdownMouseMove(static_cast<QMouseEvent*>(event));
+                break;
             case QEvent::MouseButtonRelease:
                 handleDropdownMouseRelease(static_cast<QMouseEvent*>(event));
-                // Swallow the release so that the dropdown stays open and the
-                // view's delegate doesn't also toggle the item
+                // Swallow the release, whichever button it's for, so that the
+                // dropdown stays open and the view's delegate doesn't also
+                // toggle the item
                 return true;
             default:
                 break;
         }
+    } else if (event->type() == QEvent::MouseButtonRelease) {
+        // The view, its scroll bar or the dropdown's container
+        handleMouseReleaseOutsideViewport(static_cast<QMouseEvent*>(event));
     } else if (watched == item_view) {
-        if (event->type() == QEvent::ShortcutOverride ||
-            event->type() == QEvent::KeyPress) {
+        if (event->type() == QEvent::MouseMove) {
+            // As in QComboBox, moves over the view's frame count too
+            handleDropdownMouseMove(static_cast<QMouseEvent*>(event));
+        } else if (event->type() == QEvent::ShortcutOverride ||
+                   event->type() == QEvent::KeyPress) {
             auto* key_event = static_cast<QKeyEvent*>(event);
             if (has_no_modifiers(key_event)) {
                 if (event->type() == QEvent::KeyPress) {
@@ -381,6 +438,7 @@ void MultiSelectComboBox::showPopup()
 {
     // The style or palette may have changed since the dropdown was last shown
     updateDropdownBackground();
+    resetPressState();
     m_dropdown_opened_by_press = m_handling_left_press;
     QComboBox::showPopup();
     clearHoverHighlight();
@@ -393,8 +451,7 @@ void MultiSelectComboBox::hidePopup()
 {
     QComboBox::hidePopup();
     clearHoverHighlight();
-    m_pressed_row = -1;
-    m_dropdown_opened_by_press = false;
+    resetPressState();
 }
 
 QSize MultiSelectComboBox::sizeHint() const

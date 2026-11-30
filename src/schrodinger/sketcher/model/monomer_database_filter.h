@@ -204,6 +204,11 @@ class SKETCHER_API MonomerDatabaseFilter
      * @param specific The natural analog symbol to match. Only used if
      * `analog` is SPECIFIC.
      * @pre isNaturalAnalogApplicable()
+     * @pre If `analog` is SPECIFIC, `specific` is one of
+     * getNaturalAnalogChoices()
+     *
+     * If a precondition isn't met, this asserts in debug builds and leaves the
+     * filter unchanged in release builds.
      */
     void setNaturalAnalog(NaturalAnalogFilter analog,
                           std::string specific = {});
@@ -227,7 +232,12 @@ class SKETCHER_API MonomerDatabaseFilter
 
     /**
      * @return the effective natural analog symbol to match, or an empty string
-     * unless getNaturalAnalog() is SPECIFIC
+     * unless getNaturalAnalog() is SPECIFIC. When getNaturalAnalog() is
+     * SPECIFIC, this is always one of getNaturalAnalogChoices(), since
+     * setNaturalAnalog() only accepts those choices, the choices only depend
+     * on the polymer type that the natural analog applies to, and
+     * setPolymerTypes() forgets the natural analog when it applies again for
+     * a different polymer type than the one it was chosen for.
      */
     const std::string& getSpecificNaturalAnalog() const;
 

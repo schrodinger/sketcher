@@ -1,6 +1,7 @@
 #define BOOST_TEST_MODULE test_multi_select_combo_box
 #include <boost/test/unit_test.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -12,6 +13,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QMouseEvent>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSignalSpy>
@@ -35,6 +37,59 @@ namespace sketcher
 {
 
 /**
+ * Set a global value until the returned guard is destroyed, which restores the
+ * old value even if a BOOST_REQUIRE fails
+ * @param old_value The current value
+ * @param new_value The value to set
+ * @param set A function that sets the value
+ */
+template <typename Value, typename Setter> [[nodiscard]] static auto
+set_temporarily(Value old_value, Value new_value, Setter set)
+{
+    set(new_value);
+    return qScopeGuard([old_value, set]() { set(old_value); });
+}
+
+/**
+ * Enable or disable the given UI effect until the returned guard is destroyed.
+ * Note that QApplication::isEffectEnabled() reports every effect as disabled
+ * while Qt::UI_General is disabled, so set any other effect before setting
+ * Qt::UI_General.
+ */
+[[nodiscard]] static auto set_effect_enabled_temporarily(Qt::UIEffect effect,
+                                                         bool enabled)
+{
+    return set_temporarily(QApplication::isEffectEnabled(effect), enabled,
+                           [effect](bool value) {
+                               QApplication::setEffectEnabled(effect, value);
+                           });
+}
+
+/**
+ * Set the double-click interval, in milliseconds, until the returned guard is
+ * destroyed
+ */
+[[nodiscard]] static auto set_double_click_interval_temporarily(int interval)
+{
+    auto* style_hints = QGuiApplication::styleHints();
+    return set_temporarily(style_hints->mouseDoubleClickInterval(), interval,
+                           [style_hints](int value) {
+                               style_hints->setMouseDoubleClickInterval(value);
+                           });
+}
+
+/**
+ * A double-click interval that no press in these tests lasts for
+ */
+static const int LONG_DOUBLE_CLICK_INTERVAL_MS = 60 * 60 * 1000;
+
+class TestMultiSelectComboBox : public MultiSelectComboBox
+{
+  public:
+    using MultiSelectComboBox::m_dropdown_opened_by_press;
+};
+
+/**
  * A visible multi-select combo box with three items, whose data is 1, 2 and
  * 4
  */
@@ -53,14 +108,14 @@ struct ComboFixture {
     }
 
     /**
-     * Click the given item in the open dropdown
+     * Click the given item in the open dropdown with the given button
      */
-    void clickItem(int row)
+    void clickItem(int row, Qt::MouseButton button = Qt::LeftButton)
     {
         auto* view = combo.view();
         BOOST_REQUIRE(view->isVisible());
         QTest::mouseClick(
-            view->viewport(), Qt::LeftButton, Qt::NoModifier,
+            view->viewport(), button, Qt::NoModifier,
             view->visualRect(combo.model()->index(row, 0)).center());
         QApplication::processEvents();
     }
@@ -120,7 +175,7 @@ struct ComboFixture {
         return states;
     }
 
-    MultiSelectComboBox combo;
+    TestMultiSelectComboBox combo;
 };
 
 /**
@@ -240,6 +295,38 @@ BOOST_AUTO_TEST_CASE(click_toggles)
 }
 
 /**
+ * Only the left button toggles items: clicking an item with another button
+ * neither toggles it nor closes the dropdown, and doesn't keep a later left
+ * click from toggling it
+ */
+BOOST_AUTO_TEST_CASE(other_buttons_dont_toggle)
+{
+    ComboFixture fixture;
+    auto& combo = fixture.combo;
+    QSignalSpy spy(&combo, &MultiSelectComboBox::checkedItemsChanged);
+    combo.showPopup();
+    auto* view = combo.view();
+    BOOST_REQUIRE(view->isVisible());
+
+    for (auto button : {Qt::RightButton, Qt::MiddleButton}) {
+        BOOST_TEST_CONTEXT("button: " << static_cast<int>(button))
+        {
+            fixture.clickItem(1, button);
+            BOOST_TEST(spy.count() == 0);
+            BOOST_TEST(fixture.getCheckStates() ==
+                           (std::vector<bool>{false, false, false}),
+                       boost::test_tools::per_element());
+            BOOST_TEST(view->isVisible());
+        }
+    }
+    fixture.clickItem(1);
+    BOOST_TEST(fixture.getCheckStates() ==
+                   (std::vector<bool>{false, true, false}),
+               boost::test_tools::per_element());
+    BOOST_TEST(view->isVisible());
+}
+
+/**
  * A combo box in a popup, as in the monomer database filter popup, that
  * receives mouse events through the popup's window so that they go through
  * Qt's routing, as real mouse events do. (QTest's QWidget overloads instead
@@ -271,10 +358,15 @@ struct PopupComboFixture {
     void pressCombo()
     {
         auto& combo = fixture.combo;
-        QTest::mousePress(popup.windowHandle(), Qt::LeftButton, Qt::NoModifier,
-                          toPopupPos(getComboGlobalPos()));
+        pressAt(getComboGlobalPos());
         BOOST_REQUIRE(
             QTest::qWaitFor([&combo]() { return combo.view()->isVisible(); }));
+    }
+
+    void pressAt(const QPoint& global_pos)
+    {
+        QTest::mousePress(popup.windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                          toPopupPos(global_pos));
     }
 
     void moveTo(const QPoint& global_pos)
@@ -301,6 +393,16 @@ struct PopupComboFixture {
             view->visualRect(fixture.combo.model()->index(row, 0)).center());
     }
 
+    /**
+     * @return The row of the item in the open dropdown at the given position,
+     * or -1 if there's none
+     */
+    int getRowAt(const QPoint& global_pos)
+    {
+        auto* view = fixture.combo.view();
+        return view->indexAt(view->viewport()->mapFromGlobal(global_pos)).row();
+    }
+
     QPoint toPopupPos(const QPoint& global_pos)
     {
         return popup.windowHandle()->mapFromGlobal(global_pos);
@@ -320,17 +422,15 @@ struct PopupComboFixture {
  */
 BOOST_AUTO_TEST_CASE(press_drag_release_toggles)
 {
-    const bool was_general_animated =
-        QApplication::isEffectEnabled(Qt::UI_General);
-    const bool was_combo_animated =
-        QApplication::isEffectEnabled(Qt::UI_AnimateCombo);
     // Fusion opens the dropdown over the combo box, which isn't animated
     for (QString style_name : {"Fusion", "Windows"}) {
         BOOST_TEST_CONTEXT("style: " << style_name.toStdString())
         {
             const bool animate = style_name != "Fusion";
-            QApplication::setEffectEnabled(Qt::UI_General, animate);
-            QApplication::setEffectEnabled(Qt::UI_AnimateCombo, animate);
+            auto restore_combo_effect =
+                set_effect_enabled_temporarily(Qt::UI_AnimateCombo, animate);
+            auto restore_general_effect =
+                set_effect_enabled_temporarily(Qt::UI_General, animate);
             PopupComboFixture popup_fixture(style_name);
             auto& fixture = popup_fixture.fixture;
             auto& combo = fixture.combo;
@@ -351,8 +451,6 @@ BOOST_AUTO_TEST_CASE(press_drag_release_toggles)
             BOOST_TEST(combo.view()->isVisible());
         }
     }
-    QApplication::setEffectEnabled(Qt::UI_General, was_general_animated);
-    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, was_combo_animated);
 }
 
 /**
@@ -369,24 +467,99 @@ BOOST_AUTO_TEST_CASE(press_release_without_drag)
     auto* view = combo.view();
     const auto press_global_pos = popup_fixture.getComboGlobalPos();
 
-    popup_fixture.pressCombo();
-    const int row_under_press =
-        view->indexAt(view->viewport()->mapFromGlobal(press_global_pos)).row();
-    BOOST_REQUIRE(row_under_press >= 0);
-    popup_fixture.releaseAt(press_global_pos);
-    BOOST_TEST(!combo.isItemChecked(row_under_press));
-    BOOST_TEST(view->isVisible());
-    combo.hidePopup();
+    {
+        // Make sure that the click is quick however long it takes
+        auto restore_interval = set_double_click_interval_temporarily(
+            LONG_DOUBLE_CLICK_INTERVAL_MS);
+        popup_fixture.pressCombo();
+        const int row_under_press = popup_fixture.getRowAt(press_global_pos);
+        BOOST_REQUIRE(row_under_press >= 0);
+        popup_fixture.releaseAt(press_global_pos);
+        BOOST_TEST(!combo.isItemChecked(row_under_press));
+        BOOST_TEST(view->isVisible());
+        combo.hidePopup();
+    }
 
-    auto* style_hints = QGuiApplication::styleHints();
-    const int double_click_interval = style_hints->mouseDoubleClickInterval();
-    style_hints->setMouseDoubleClickInterval(1);
+    {
+        auto restore_interval = set_double_click_interval_temporarily(1);
+        popup_fixture.pressCombo();
+        const int row_under_press = popup_fixture.getRowAt(press_global_pos);
+        BOOST_REQUIRE(row_under_press >= 0);
+        QTest::qWait(10);
+        popup_fixture.releaseAt(press_global_pos);
+        BOOST_TEST(combo.isItemChecked(row_under_press));
+        BOOST_TEST(view->isVisible());
+    }
+}
+
+/**
+ * As in QComboBox, once the mouse has moved over the dropdown far enough away
+ * from the press that opened it, releasing the button over an item toggles
+ * that item, even if the mouse then moved back to where it was pressed and the
+ * button was held for less than the double-click interval
+ */
+BOOST_AUTO_TEST_CASE(press_drag_away_and_back_toggles)
+{
+    auto restore_interval =
+        set_double_click_interval_temporarily(LONG_DOUBLE_CLICK_INTERVAL_MS);
+    // Fusion opens the dropdown with an item under the cursor
+    PopupComboFixture popup_fixture("Fusion");
+    auto& fixture = popup_fixture.fixture;
+    auto& combo = fixture.combo;
+    const auto press_global_pos = popup_fixture.getComboGlobalPos();
+
     popup_fixture.pressCombo();
-    QTest::qWait(10);
+    const int row_under_press = popup_fixture.getRowAt(press_global_pos);
+    BOOST_REQUIRE(row_under_press >= 0);
+    const int other_row = row_under_press == 0 ? combo.count() - 1 : 0;
+    const auto other_global_pos = popup_fixture.getRowGlobalPos(other_row);
+    BOOST_REQUIRE((other_global_pos - press_global_pos).manhattanLength() >=
+                  QGuiApplication::styleHints()->startDragDistance());
+    popup_fixture.moveTo(other_global_pos);
+    popup_fixture.moveTo(press_global_pos);
     popup_fixture.releaseAt(press_global_pos);
-    style_hints->setMouseDoubleClickInterval(double_click_interval);
-    BOOST_TEST(combo.isItemChecked(row_under_press));
-    BOOST_TEST(view->isVisible());
+    std::vector<bool> expected(static_cast<std::size_t>(combo.count()), false);
+    expected[row_under_press] = true;
+    BOOST_TEST(fixture.getCheckStates() == expected,
+               boost::test_tools::per_element());
+    BOOST_TEST(combo.view()->isVisible());
+}
+
+/**
+ * Releasing the button that opened the dropdown ends the press, wherever the
+ * release lands. With a style that opens the dropdown below the combo box,
+ * such as Windows, the release that ends a quick click lands on the combo box,
+ * so Qt delivers it to the dropdown's container once the dropdown is open, or
+ * to the combo box itself while the dropdown is still animating open.
+ */
+BOOST_AUTO_TEST_CASE(opening_press_ends_on_release_outside_dropdown)
+{
+    // Keep the dropdown's container from closing the dropdown in response to
+    // the release however long the click takes
+    auto restore_interval =
+        set_double_click_interval_temporarily(LONG_DOUBLE_CLICK_INTERVAL_MS);
+    for (bool animate : {false, true}) {
+        BOOST_TEST_CONTEXT("animate: " << animate)
+        {
+            auto restore_combo_effect =
+                set_effect_enabled_temporarily(Qt::UI_AnimateCombo, animate);
+            auto restore_general_effect =
+                set_effect_enabled_temporarily(Qt::UI_General, animate);
+            PopupComboFixture popup_fixture("Windows");
+            auto& combo = popup_fixture.fixture.combo;
+            const auto press_global_pos = popup_fixture.getComboGlobalPos();
+
+            popup_fixture.pressAt(press_global_pos);
+            BOOST_TEST(combo.m_dropdown_opened_by_press);
+            // An animated dropdown isn't open yet
+            BOOST_REQUIRE(combo.view()->isVisible() == !animate);
+            popup_fixture.releaseAt(press_global_pos);
+            BOOST_TEST(!combo.m_dropdown_opened_by_press);
+            BOOST_TEST(QTest::qWaitFor(
+                [&combo]() { return combo.view()->isVisible(); }));
+            BOOST_TEST(!combo.m_dropdown_opened_by_press);
+        }
+    }
 }
 
 /**
