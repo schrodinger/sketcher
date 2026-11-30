@@ -80,12 +80,12 @@
         "SYMBOL": "R",
         "POLYMER_TYPE": "RNA",
         "NATURAL_ANALOG": "R",
-        "SMILES": "O[C@@H]1[C@H](O[H:2])[C@@H](CO[H:1])O[C@@H]1[OH:3] |atomProp:0.pdbName. O2 :1.pdbName. C2 :2.pdbName. C3 :3.pdbName. O3 :4.pdbName. HO3:5.pdbName. C4 :6.pdbName. C5 :7.pdbName. O5 :8.pdbName. HO5:9.pdbName. O4 :10.pdbName. C1 :11.pdbName. O1 |",
+        "SMILES": "O[C@@H]1[C@H](O[H:2])[C@@H](CO[H:1])O[C@H]1[OH:3] |atomProp:0.pdbName. O2 :1.pdbName. C2 :2.pdbName. C3 :3.pdbName. O3 :4.pdbName. HO3:5.pdbName. C4 :6.pdbName. C5 :7.pdbName. O5 :8.pdbName. HO5:9.pdbName. O4 :10.pdbName. C1 :11.pdbName. O1 |",
         "CORE_SMILES": "OC[C@H]1O[CH][C@H](O)[C@@H]1O",
         "NAME": "Ribose",
         "MONOMER_TYPE": "Backbone",
         "AUTHOR": "Schrödinger, Inc.",
-        "PDBCODE": "RIB"
+        "PDBCODE": "BDR"
     },
     {
         "SYMBOL": "A",
