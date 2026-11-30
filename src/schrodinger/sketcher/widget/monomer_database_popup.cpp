@@ -219,6 +219,13 @@ void MonomerDatabasePopup::showPopup()
     if (!m_anchor) {
         return;
     }
+    if (isVisible()) {
+        // This shouldn't currently happen, since the only caller hides the
+        // popup instead when it's already visible, but we make this a no-op
+        // to be safe. Otherwise, we'd duplicate the screen connections and
+        // reset the table while the user is using it.
+        return;
+    }
     const auto page = m_model->getMonomerToolType();
     if (!m_page_at_close.has_value() || *m_page_at_close != page) {
         {
