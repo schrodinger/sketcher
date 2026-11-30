@@ -5,6 +5,7 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QListView>
@@ -14,6 +15,8 @@
 #include <QStandardItemModel>
 #include <QStringList>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <QStyleHints>
 #include <QStyleOptionComboBox>
 #include <QStylePainter>
 
@@ -56,6 +59,30 @@ static bool has_no_modifiers(const QKeyEvent* event)
     return (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier;
 }
 
+namespace
+{
+
+/**
+ * Draw each item in the dropdown like an item in a list view, with a standard
+ * checkbox indicator, but without a focus rectangle, since the dropdown
+ * highlights the item that keyboard input applies to by selecting it
+ */
+class DropdownItemDelegate : public QStyledItemDelegate
+{
+  public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override
+    {
+        auto option_without_focus = option;
+        option_without_focus.state &= ~QStyle::State_HasFocus;
+        QStyledItemDelegate::paint(painter, option_without_focus, index);
+    }
+};
+
+} // namespace
+
 MultiSelectComboBox::MultiSelectComboBox(QWidget* parent) : QComboBox(parent)
 {
     m_model = new QStandardItemModel(this);
@@ -76,6 +103,14 @@ MultiSelectComboBox::MultiSelectComboBox(QWidget* parent) : QComboBox(parent)
     // itself in response to it.
     view()->installEventFilter(this);
     view()->viewport()->installEventFilter(this);
+    // Draw each item with a standard checkbox indicator, the same size as a
+    // QCheckBox's, regardless of the style. Styles that draw the dropdown like
+    // a menu, such as Fusion (which the WASM build uses), otherwise draw each
+    // item as a menu item, whose checkbox grows with the item's height and is
+    // inset by the menu's check column margins. With other styles, QComboBox's
+    // default delegate is also a QStyledItemDelegate. QComboBox only replaces
+    // its own default delegates when the style changes, so it keeps this one.
+    setItemDelegate(new DropdownItemDelegate(view()));
     // The item checkboxes fill most of each item's height, so space out the
     // items to keep the checkboxes away from each other and from the edges of
     // the dropdown. QComboBox accounts for the spacing when it sizes the
@@ -230,6 +265,44 @@ bool MultiSelectComboBox::handleDropdownKeyPress(QKeyEvent* event)
     return true;
 }
 
+void MultiSelectComboBox::handleDropdownMouseRelease(QMouseEvent* event)
+{
+    const int row = view()->indexAt(event->position().toPoint()).row();
+    if (m_dropdown_opened_by_press) {
+        // The button was pressed on the combo box and then released over the
+        // dropdown
+        if (row >= 0 && event->button() == Qt::LeftButton &&
+            isDragRelease(event)) {
+            toggleItemByUser(row);
+        }
+    } else if (row >= 0 && row == m_pressed_row) {
+        toggleItemByUser(row);
+    }
+    m_pressed_row = -1;
+    m_dropdown_opened_by_press = false;
+}
+
+bool MultiSelectComboBox::isDragRelease(QMouseEvent* event) const
+{
+    const auto* style_hints = QGuiApplication::styleHints();
+    const auto distance =
+        (event->globalPosition() - m_opening_press_pos).manhattanLength();
+    return distance >= style_hints->startDragDistance() ||
+           m_opening_press_timer.elapsed() >=
+               style_hints->mouseDoubleClickInterval();
+}
+
+void MultiSelectComboBox::mousePressEvent(QMouseEvent* event)
+{
+    // Record the press before passing it on, since showPopup() checks whether
+    // the press opened the dropdown
+    m_opening_press_pos = event->globalPosition();
+    m_opening_press_timer.start();
+    m_handling_left_press = event->button() == Qt::LeftButton;
+    QComboBox::mousePressEvent(event);
+    m_handling_left_press = false;
+}
+
 bool MultiSelectComboBox::eventFilter(QObject* watched, QEvent* event)
 {
     auto* item_view = view();
@@ -240,23 +313,17 @@ bool MultiSelectComboBox::eventFilter(QObject* watched, QEvent* event)
                 auto* mouse_event = static_cast<QMouseEvent*>(event);
                 m_pressed_row =
                     item_view->indexAt(mouse_event->position().toPoint()).row();
+                m_dropdown_opened_by_press = false;
                 // Let a single press through so that the view can make the
                 // pressed row current, but swallow a double-click so that it
                 // can't toggle the item on its own
                 return event->type() == QEvent::MouseButtonDblClick;
             }
-            case QEvent::MouseButtonRelease: {
-                auto* mouse_event = static_cast<QMouseEvent*>(event);
-                const int row =
-                    item_view->indexAt(mouse_event->position().toPoint()).row();
-                if (row >= 0 && row == m_pressed_row) {
-                    toggleItemByUser(row);
-                }
-                m_pressed_row = -1;
+            case QEvent::MouseButtonRelease:
+                handleDropdownMouseRelease(static_cast<QMouseEvent*>(event));
                 // Swallow the release so that the dropdown stays open and the
                 // view's delegate doesn't also toggle the item
                 return true;
-            }
             default:
                 break;
         }
@@ -293,13 +360,11 @@ void MultiSelectComboBox::updateDropdownBackground()
     initStyleOption(&option);
     auto* viewport = view()->viewport();
     if (!style()->styleHint(QStyle::SH_ComboBox_Popup, &option, this)) {
-        // The items have no background of their own, so the view's base color
-        // already shows behind them
         viewport->setBackgroundRole(QPalette::Base);
         return;
     }
     // Use the same palette that Qt's menu-style item delegate
-    // (QComboMenuDelegate) uses to fill each item
+    // (QComboMenuDelegate) would use to fill each item
     const auto item_palette =
         view()->palette().resolve(QApplication::palette("QMenu"));
     auto viewport_palette = viewport->palette();
@@ -316,6 +381,7 @@ void MultiSelectComboBox::showPopup()
 {
     // The style or palette may have changed since the dropdown was last shown
     updateDropdownBackground();
+    m_dropdown_opened_by_press = m_handling_left_press;
     QComboBox::showPopup();
     clearHoverHighlight();
     // Keep the current item, which keyboard input applies to, but don't
@@ -328,6 +394,7 @@ void MultiSelectComboBox::hidePopup()
     QComboBox::hidePopup();
     clearHoverHighlight();
     m_pressed_row = -1;
+    m_dropdown_opened_by_press = false;
 }
 
 QSize MultiSelectComboBox::sizeHint() const

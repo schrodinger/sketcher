@@ -102,8 +102,9 @@ class SKETCHER_API MonomerDatabaseFilterPopup
     void updateWidgets();
 
     /**
-     * Rebuild the natural analog combo box's items for the current polymer
-     * types and select the filter's effective natural analog
+     * Rebuild the natural analog combo box's items if the current polymer
+     * types call for different choices, and select the filter's effective
+     * natural analog
      */
     void updateNaturalAnalogCombo();
 

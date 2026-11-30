@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QFont>
 #include <QLabel>
+#include <QPersistentModelIndex>
 #include <QTest>
 #include <QToolButton>
 
@@ -355,6 +356,35 @@ BOOST_AUTO_TEST_CASE(remembered_values)
     fixture.setPolymerTypeChecked("Nucleic acid", false);
     fixture.checkCombos("Peptide", true, "Any", true, false, "Any or None",
                         true, false);
+}
+
+/**
+ * Choosing a natural analog or a monomer type doesn't rebuild the natural
+ * analog combo box's items, but changing their choices does
+ */
+BOOST_AUTO_TEST_CASE(analog_items_only_rebuilt_when_choices_change)
+{
+    FilterPopupFixture fixture{MonomerDatabaseFilter(PEPTIDE)};
+    auto* combo = fixture.natural_analog_combo;
+    QPersistentModelIndex c_index =
+        combo->model()->index(combo->findText("C"), 0);
+    BOOST_REQUIRE(c_index.isValid());
+
+    fixture.choose(combo, "C");
+    fixture.choose(fixture.monomer_type_combo, "Backbone");
+    fixture.choose(combo, "None");
+    fixture.choose(combo, "C");
+    BOOST_TEST(c_index.isValid());
+    BOOST_TEST(combo->currentIndex() == c_index.row());
+
+    // adding Structure leaves the choices unchanged
+    fixture.setPolymerTypeChecked("Structure", true);
+    BOOST_TEST(c_index.isValid());
+
+    fixture.setPolymerTypeChecked("Structure", false);
+    fixture.setPolymerTypeChecked("Peptide", false);
+    fixture.setPolymerTypeChecked("Nucleic acid", true);
+    BOOST_TEST(!c_index.isValid());
 }
 
 /**

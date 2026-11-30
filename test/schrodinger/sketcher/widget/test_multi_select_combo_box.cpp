@@ -7,7 +7,9 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QCheckBox>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QImage>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -16,8 +18,11 @@
 #include <QStandardItemModel>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QStyleHints>
 #include <QStyleOptionComboBox>
 #include <QTest>
+#include <QVBoxLayout>
+#include <QWindow>
 
 #include "../test_common.h"
 #include "schrodinger/sketcher/widget/multi_select_combo_box.h"
@@ -231,6 +236,156 @@ BOOST_AUTO_TEST_CASE(click_toggles)
     model->item(2)->setEnabled(false);
     fixture.clickItem(2);
     BOOST_TEST(!combo.isItemChecked(2));
+    BOOST_TEST(view->isVisible());
+}
+
+/**
+ * A combo box in a popup, as in the monomer database filter popup, that
+ * receives mouse events through the popup's window so that they go through
+ * Qt's routing, as real mouse events do. (QTest's QWidget overloads instead
+ * send events straight to the given widget.) Since the press lands on the
+ * combo box before the dropdown opens, Qt forwards the moves and the release
+ * that follow it to the dropdown.
+ */
+struct PopupComboFixture {
+    PopupComboFixture(const QString& style_name) :
+        style(QStyleFactory::create(style_name))
+    {
+        BOOST_REQUIRE(style != nullptr);
+        auto& combo = fixture.combo;
+        combo.setStyle(style.get());
+        // Leave room below the combo box so that every mouse event is within
+        // the popup's window, as QTest expects
+        auto* layout = new QVBoxLayout(&popup);
+        layout->addWidget(&combo);
+        layout->addStretch();
+        popup.resize(300, 300);
+        popup.show();
+        BOOST_REQUIRE(QTest::qWaitForWindowExposed(&popup));
+    }
+
+    /**
+     * Press the button on the combo box and wait for its dropdown to open,
+     * which may be animated
+     */
+    void pressCombo()
+    {
+        auto& combo = fixture.combo;
+        QTest::mousePress(popup.windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                          toPopupPos(getComboGlobalPos()));
+        BOOST_REQUIRE(
+            QTest::qWaitFor([&combo]() { return combo.view()->isVisible(); }));
+    }
+
+    void moveTo(const QPoint& global_pos)
+    {
+        QTest::mouseMove(popup.windowHandle(), toPopupPos(global_pos));
+    }
+
+    void releaseAt(const QPoint& global_pos)
+    {
+        QTest::mouseRelease(popup.windowHandle(), Qt::LeftButton,
+                            Qt::NoModifier, toPopupPos(global_pos));
+    }
+
+    QPoint getComboGlobalPos()
+    {
+        auto& combo = fixture.combo;
+        return combo.mapToGlobal(combo.rect().center());
+    }
+
+    QPoint getRowGlobalPos(int row)
+    {
+        auto* view = fixture.combo.view();
+        return view->viewport()->mapToGlobal(
+            view->visualRect(fixture.combo.model()->index(row, 0)).center());
+    }
+
+    QPoint toPopupPos(const QPoint& global_pos)
+    {
+        return popup.windowHandle()->mapFromGlobal(global_pos);
+    }
+
+    // Declared before the combo box so that they outlive it
+    std::unique_ptr<QStyle> style;
+    QWidget popup{nullptr, Qt::Popup};
+    ComboFixture fixture;
+};
+
+/**
+ * Pressing on the combo box, dragging into the dropdown and releasing over an
+ * item toggles that item and keeps the dropdown open. This also works when the
+ * style animates the dropdown open, as the Windows styles do on Windows, in
+ * which case the dropdown isn't visible yet when the press has been handled.
+ */
+BOOST_AUTO_TEST_CASE(press_drag_release_toggles)
+{
+    const bool was_general_animated =
+        QApplication::isEffectEnabled(Qt::UI_General);
+    const bool was_combo_animated =
+        QApplication::isEffectEnabled(Qt::UI_AnimateCombo);
+    // Fusion opens the dropdown over the combo box, which isn't animated
+    for (QString style_name : {"Fusion", "Windows"}) {
+        BOOST_TEST_CONTEXT("style: " << style_name.toStdString())
+        {
+            const bool animate = style_name != "Fusion";
+            QApplication::setEffectEnabled(Qt::UI_General, animate);
+            QApplication::setEffectEnabled(Qt::UI_AnimateCombo, animate);
+            PopupComboFixture popup_fixture(style_name);
+            auto& fixture = popup_fixture.fixture;
+            auto& combo = fixture.combo;
+
+            popup_fixture.pressCombo();
+            popup_fixture.moveTo(popup_fixture.getRowGlobalPos(1));
+            popup_fixture.moveTo(popup_fixture.getRowGlobalPos(2));
+            popup_fixture.releaseAt(popup_fixture.getRowGlobalPos(2));
+            BOOST_TEST(fixture.getCheckStates() ==
+                           (std::vector<bool>{false, false, true}),
+                       boost::test_tools::per_element());
+            BOOST_TEST(combo.view()->isVisible());
+            // later clicks in the dropdown work as usual
+            fixture.clickItem(0);
+            BOOST_TEST(fixture.getCheckStates() ==
+                           (std::vector<bool>{true, false, true}),
+                       boost::test_tools::per_element());
+            BOOST_TEST(combo.view()->isVisible());
+        }
+    }
+    QApplication::setEffectEnabled(Qt::UI_General, was_general_animated);
+    QApplication::setEffectEnabled(Qt::UI_AnimateCombo, was_combo_animated);
+}
+
+/**
+ * The release that ends a quick click on the combo box doesn't toggle the item
+ * that the dropdown opened under the cursor, unless the button was held for
+ * longer than the double-click interval
+ */
+BOOST_AUTO_TEST_CASE(press_release_without_drag)
+{
+    // Fusion opens the dropdown with an item under the cursor
+    PopupComboFixture popup_fixture("Fusion");
+    auto& fixture = popup_fixture.fixture;
+    auto& combo = fixture.combo;
+    auto* view = combo.view();
+    const auto press_global_pos = popup_fixture.getComboGlobalPos();
+
+    popup_fixture.pressCombo();
+    const int row_under_press =
+        view->indexAt(view->viewport()->mapFromGlobal(press_global_pos)).row();
+    BOOST_REQUIRE(row_under_press >= 0);
+    popup_fixture.releaseAt(press_global_pos);
+    BOOST_TEST(!combo.isItemChecked(row_under_press));
+    BOOST_TEST(view->isVisible());
+    combo.hidePopup();
+
+    auto* style_hints = QGuiApplication::styleHints();
+    const int double_click_interval = style_hints->mouseDoubleClickInterval();
+    style_hints->setMouseDoubleClickInterval(1);
+    popup_fixture.pressCombo();
+    QTest::qWait(10);
+    popup_fixture.releaseAt(press_global_pos);
+    style_hints->setMouseDoubleClickInterval(double_click_interval);
+    BOOST_TEST(combo.isItemChecked(row_under_press));
     BOOST_TEST(view->isVisible());
 }
 
@@ -477,6 +632,98 @@ BOOST_AUTO_TEST_CASE(dropdown_spacing_matches_item_background)
     BOOST_TEST(color_at(x, last_rect.bottom() + 1) == item_color);
     BOOST_TEST(color_at(first_rect.left() - 1, first_rect.top()) == item_color);
     BOOST_TEST(color_at(viewport_width - 1, first_rect.top()) == item_color);
+}
+
+/**
+ * The horizontal layout of an unchecked checkbox and the text to its right, in
+ * device pixels
+ */
+struct CheckboxLayout {
+    // The space between the left edge of the image and the checkbox
+    int left_margin = -1;
+    int width = -1;
+    // The space between the checkbox and its text
+    int text_gap = -1;
+};
+
+/**
+ * Measure the leftmost unchecked checkbox in the given rows of a Fusion-style
+ * image, and the text to its right. The checkbox's outline is darker than both
+ * the background and the checkbox's interior, and the text is darker still.
+ */
+static CheckboxLayout measure_checkbox(const QImage& image, int top, int bottom)
+{
+    const int OUTLINE_GRAY_THRESHOLD = 215;
+    const int TEXT_GRAY_THRESHOLD = 128;
+    const int center_y = (top + bottom) / 2;
+    auto is_outline = [&](int x) {
+        return qGray(image.pixel(x, center_y)) < OUTLINE_GRAY_THRESHOLD;
+    };
+    auto is_text_column = [&](int x) {
+        for (int y = top; y <= bottom; ++y) {
+            if (qGray(image.pixel(x, y)) < TEXT_GRAY_THRESHOLD) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const int width = image.width();
+    int x = 0;
+    auto skip_while = [&x, width](auto predicate, bool value) {
+        while (x < width && predicate(x) == value) {
+            ++x;
+        }
+    };
+    skip_while(is_outline, false);
+    const int left = x;
+    skip_while(is_outline, true);
+    skip_while(is_outline, false); // the interior
+    skip_while(is_outline, true);
+    const int right = x - 1;
+    skip_while(is_text_column, false);
+    CheckboxLayout layout;
+    if (x < width) {
+        layout.left_margin = left;
+        layout.width = right - left + 1;
+        layout.text_gap = x - right - 1;
+    }
+    return layout;
+}
+
+/**
+ * With a style that draws the dropdown like a menu, such as Fusion (which the
+ * WASM build uses), the dropdown's checkboxes are the same size as a
+ * QCheckBox's, and are no further from the left edge of the dropdown than from
+ * their text
+ */
+BOOST_AUTO_TEST_CASE(dropdown_checkbox_layout)
+{
+    // Declared before the widgets so that the style outlives them
+    std::unique_ptr<QStyle> fusion_style(QStyleFactory::create("Fusion"));
+    BOOST_REQUIRE(fusion_style != nullptr);
+    QCheckBox check_box("Nucleic acid");
+    check_box.setStyle(fusion_style.get());
+    check_box.adjustSize();
+    const auto check_box_image = check_box.grab().toImage();
+    const auto expected =
+        measure_checkbox(check_box_image, 0, check_box_image.height() - 1);
+    BOOST_REQUIRE(expected.width > 0);
+
+    ComboFixture fixture;
+    auto& combo = fixture.combo;
+    combo.setStyle(fusion_style.get());
+    combo.showPopup();
+    auto* view = combo.view();
+    BOOST_REQUIRE(view->isVisible());
+    const auto image = view->viewport()->grab().toImage();
+    const qreal ratio = view->viewport()->devicePixelRatioF();
+    // The second item is unchecked
+    const auto rect = view->visualRect(combo.model()->index(1, 0));
+    const auto layout = measure_checkbox(image, qRound(rect.top() * ratio),
+                                         qRound(rect.bottom() * ratio));
+    BOOST_TEST(layout.width == expected.width);
+    BOOST_TEST(layout.text_gap > 0);
+    BOOST_TEST(layout.left_margin <= layout.text_gap);
 }
 
 } // namespace sketcher

@@ -1,5 +1,6 @@
 #include "schrodinger/sketcher/widget/monomer_database_filter_popup.h"
 
+#include <cassert>
 #include <string>
 #include <utility>
 #include <vector>
@@ -209,22 +210,52 @@ void MonomerDatabaseFilterPopup::updateWidgets()
         get_filters_applied_text(m_filter.getNumFiltersApplied()));
 }
 
+/**
+ * @return whether the natural analog combo box already contains exactly the
+ * given specific natural analog choices (after the NATURAL_ANALOG_ITEMS)
+ */
+static bool has_natural_analog_choices(const QComboBox* combo,
+                                       const std::vector<std::string>& choices)
+{
+    const auto num_fixed = static_cast<int>(NATURAL_ANALOG_ITEMS.size());
+    if (combo->count() != num_fixed + static_cast<int>(choices.size())) {
+        return false;
+    }
+    for (int i = 0; i < static_cast<int>(choices.size()); ++i) {
+        if (combo->itemText(num_fixed + i).toStdString() != choices[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void MonomerDatabaseFilterPopup::updateNaturalAnalogCombo()
 {
     auto* combo = m_ui->natural_analog_combo;
     QSignalBlocker blocker(combo);
-    combo->clear();
-    for (const auto& [analog, text] : NATURAL_ANALOG_ITEMS) {
-        combo->addItem(text, static_cast<int>(analog));
-    }
-    for (const auto& choice : m_filter.getNaturalAnalogChoices()) {
-        combo->addItem(QString::fromStdString(choice),
-                       static_cast<int>(NaturalAnalogFilter::SPECIFIC));
+    // The choices only depend on the polymer types, so only rebuild the items
+    // when they change. In particular, this avoids clearing the combo box when
+    // we're responding to the user choosing one of its items.
+    const auto choices = m_filter.getNaturalAnalogChoices();
+    if (!has_natural_analog_choices(combo, choices)) {
+        combo->clear();
+        for (const auto& [analog, text] : NATURAL_ANALOG_ITEMS) {
+            combo->addItem(text, static_cast<int>(analog));
+        }
+        for (const auto& choice : choices) {
+            combo->addItem(QString::fromStdString(choice),
+                           static_cast<int>(NaturalAnalogFilter::SPECIFIC));
+        }
     }
     const auto analog = m_filter.getNaturalAnalog();
     if (analog == NaturalAnalogFilter::SPECIFIC) {
-        combo->setCurrentIndex(combo->findText(
-            QString::fromStdString(m_filter.getSpecificNaturalAnalog())));
+        // The specific analog is always one of the choices, since it can only
+        // be chosen from this combo box and the filter forgets it when the
+        // user switches between Peptide and Nucleic acid
+        int index = combo->findText(
+            QString::fromStdString(m_filter.getSpecificNaturalAnalog()));
+        assert(index >= 0);
+        combo->setCurrentIndex(index);
     } else {
         set_combo_box_data(combo, static_cast<int>(analog));
     }
