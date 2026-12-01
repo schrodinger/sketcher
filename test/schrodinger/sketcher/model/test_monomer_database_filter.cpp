@@ -497,7 +497,9 @@ BOOST_AUTO_TEST_CASE(test_equality)
 
 BOOST_AUTO_TEST_CASE(test_chem_rows)
 {
-    auto chem = make_monomer("Eth", "CHEM", "X", "Undefined");
+    // A structure monomer never has a natural analog, even if its natural
+    // analog field holds a value that's a peptide and nucleic acid choice
+    auto chem = make_monomer("Eth", "CHEM", "A", "Undefined");
     auto chem_no_analog = make_monomer("Eth2", "CHEM");
 
     MonomerDatabaseFilter filter(PEPTIDE | CHEM);
@@ -520,7 +522,7 @@ BOOST_AUTO_TEST_CASE(test_chem_rows)
                  {NaturalAnalogFilter::ANY, false},
                  {NaturalAnalogFilter::SPECIFIC, false},
              }) {
-            filter.setNaturalAnalog(analog, "X");
+            filter.setNaturalAnalog(analog, "A");
             BOOST_TEST(filter.matches(chem) == expected);
             BOOST_TEST(filter.matches(chem_no_analog) == expected);
         }
@@ -564,9 +566,18 @@ BOOST_AUTO_TEST_CASE(test_none_and_any_analogs)
             BOOST_TEST(filter.matches(info) == !has_no_analog);
             filter.setNaturalAnalog(NaturalAnalogFilter::ANY_OR_NONE);
             BOOST_TEST(filter.matches(info));
-            filter.setNaturalAnalog(NaturalAnalogFilter::SPECIFIC,
-                                    info.natural_analog.value_or(""));
-            BOOST_TEST(filter.matches(info) == !has_no_analog);
+            // a monomer only matches the specific analog that it has, so a
+            // monomer with no natural analog matches none of them
+            for (const auto& choice : filter.getNaturalAnalogChoices()) {
+                BOOST_TEST_CONTEXT("specific analog: " << choice)
+                {
+                    filter.setNaturalAnalog(NaturalAnalogFilter::SPECIFIC,
+                                            choice);
+                    BOOST_TEST(
+                        filter.matches(info) ==
+                        (!has_no_analog && info.natural_analog == choice));
+                }
+            }
         }
     }
 
