@@ -344,7 +344,8 @@ generate_git_patch_command(
   rdkit_static_build.patch
   rdkit_molecular_templates_pr_29.patch
   rdkit_pr_9639.patch
-  rdkit_pr_9877.patch)
+  rdkit_pr_9877.patch
+  rdkit_rdl_memory_limit.patch)
 
 if(WIN32)
   set(RDKIT_INSTALL_STATIC_LIBS_VAL ON)
