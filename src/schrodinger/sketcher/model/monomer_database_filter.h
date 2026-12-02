@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -288,10 +289,13 @@ class SKETCHER_API MonomerDatabaseFilter
     bool isFiltering() const;
 
     /**
-     * @return a description of the monomers that this filter shows, e.g.
-     * "Peptide, backbone, Cys analogs"
+     * Describe the monomers that this filter shows
+     * @param include_polymer_types Whether to describe the polymer types. If
+     * false, the description omits them, e.g. "Backbone, Cys analogs". This is
+     * useful when the polymer type is clear from context.
+     * @return the description, e.g. "Peptide, backbone, Cys analogs"
      */
-    std::string getDescription() const;
+    std::string getDescription(bool include_polymer_types = true) const;
 
     /**
      * @return whether the given monomer passes this filter
@@ -322,6 +326,50 @@ class SKETCHER_API MonomerDatabaseFilter
     MonomerDbPolymerType m_natural_analog_polymer_type =
         MonomerDbPolymerType::NONE;
 };
+
+/**
+ * @return a filter for exactly one polymer type with the given natural analog
+ * and monomer type ANY.
+ *
+ * @param polymer_type PEPTIDE or NUCLEIC_ACID
+ * @param analog The natural analog filter
+ * @param specific The natural analog if `analog` is SPECIFIC. It must be one
+ * of the filter's natural analog choices.
+ *
+ * @note This function is used to create filters for the monomer database
+ * buttons in the long-press monomer popups. Clicking on one of these buttons
+ * opens the Monomer Database popup with the relevant filter preloaded.
+ * Additionally, these monomer database buttons are only displayed if the
+ * relevant filter returns any matching natural analogs.
+ */
+SKETCHER_API MonomerDatabaseFilter make_natural_analog_filter(
+    MonomerDbPolymerType polymer_type, NaturalAnalogFilter analog,
+    const std::string& specific = {});
+
+/**
+ * A polymer type (PEPTIDE or NUCLEIC_ACID) and a natural analog symbol for
+ * that polymer type
+ */
+using PolymerTypeAndNaturalAnalog =
+    std::pair<MonomerDbPolymerType, std::string>;
+
+/**
+ * Find the natural analogs of the given monomers in a single pass, so that
+ * many natural analog filters can be checked against a long list of monomers
+ * without scanning the list once per filter.
+ *
+ * The result contains {polymer_type, analog} if and only if
+ * make_natural_analog_filter(polymer_type, NaturalAnalogFilter::SPECIFIC,
+ * analog) matches at least one of the monomers. Monomers with no natural
+ * analog (see has_no_natural_analog()), which includes all CHEM monomers, and
+ * monomers with a missing or invalid polymer type contribute nothing.
+ * @param monomers The monomers to check, e.g. from
+ * get_monomer_database_table_monomers()
+ * @return the polymer type and natural analog of each monomer that has one
+ */
+SKETCHER_API std::set<PolymerTypeAndNaturalAnalog>
+get_polymer_types_and_natural_analogs(
+    const std::vector<rdkit_extensions::MonomerInfo>& monomers);
 
 /**
  * @return the polymer type flag (PEPTIDE, NUCLEIC_ACID or CHEM) for the given

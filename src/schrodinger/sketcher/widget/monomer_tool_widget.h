@@ -35,10 +35,10 @@ namespace sketcher
 enum class AminoAcidTool;
 enum class MonomerToolType;
 enum class NucleicAcidTool;
-class AminoAcidSymbolPopup;
 class CustomNucleotidePopup;
+class MonomerDatabaseFilter;
 class MonomerDatabasePopup;
-class NucleicAcidSymbolPopup;
+class MonomerSymbolPopup;
 class NucleotidePopup;
 
 /**
@@ -88,8 +88,28 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void setLoadMonomerDatabaseVisible(bool visible);
 
   protected:
-    /** Rebuild monomer analog popups from the current monomer database. */
-    void updateMonomerButtons();
+    /**
+     * Create the long-press popups of the standard monomer buttons. Their
+     * monomers come from the core monomer database, so they never change.
+     */
+    void buildMonomerSymbolPopups();
+
+    /**
+     * Update the long-press popups from the current monomer database: their
+     * tooltips, whether they offer the Monomer Database popup, and whether
+     * their buttons have a popup at all, along with the buttons' tooltips.
+     * This reads the database once for all of the popups. It never changes
+     * the popups' monomers, the buttons' monomers or the model.
+     */
+    void updateMonomerSymbolPopups();
+
+    /**
+     * Respond to the user clicking a long-press popup's Monomer Database entry
+     * by showing the Monomer Database popup with the given filter
+     * @param filter The popup's filter (see
+     * MonomerSymbolPopup::getMonomerDatabaseFilter())
+     */
+    void onMonomerDatabaseRequested(const MonomerDatabaseFilter& filter);
 
     std::unique_ptr<Ui::MonomerToolWidget> ui;
     boost::bimap<QAbstractButton*, AminoAcidTool> m_button_amino_acid_bimap;
@@ -97,9 +117,9 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     NucleotidePopup* m_rna_popup = nullptr;
     NucleotidePopup* m_dna_popup = nullptr;
     CustomNucleotidePopup* m_custom_nt_popup = nullptr;
-    std::unordered_map<QAbstractButton*, AminoAcidSymbolPopup*>
+    std::unordered_map<QAbstractButton*, MonomerSymbolPopup*>
         m_amino_acid_symbol_popups;
-    std::unordered_map<QAbstractButton*, NucleicAcidSymbolPopup*>
+    std::unordered_map<QAbstractButton*, MonomerSymbolPopup*>
         m_nucleic_acid_symbol_popups;
 
     /**

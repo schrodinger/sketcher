@@ -26,11 +26,6 @@ class SKETCHER_API ToolButtonWithPopup : public QToolButton
     virtual void setPopupWidget(QWidget* popup_wdg);
 
     /**
-     * Delete the assigned popup so a new one can be installed.
-     */
-    void clearPopupWidget();
-
-    /**
      * @return the popup widget assigned to this button
      */
     QWidget* getPopupWidget() const;
@@ -59,6 +54,22 @@ class SKETCHER_API ToolButtonWithPopup : public QToolButton
     void showPopupIndicatorOnHover(bool show);
 
     /**
+     * Set whether the popup is available. While it isn't, this button behaves
+     * like a button without a popup: pressing and holding or clicking it while
+     * it's checked shows nothing, and no popup indicator is drawn, even on
+     * hover. Disabling the popup also hides it if it's open. The popup widget
+     * itself is kept, so the popup can be enabled again later.
+     *
+     * The popup is enabled by default.
+     */
+    virtual void setPopupEnabled(bool enabled);
+
+    /**
+     * @return whether the popup is enabled. See setPopupEnabled().
+     */
+    bool isPopupEnabled() const;
+
+    /**
      * Apply additional style sheet parameters to the default style used for
      * this widget.
      *
@@ -85,6 +96,11 @@ class SKETCHER_API ToolButtonWithPopup : public QToolButton
      * show_popup_next_to_widget() for the placement rules.
      */
     void showPopup();
+
+    /**
+     * Start the press-and-hold timer that shows the popup, if the popup is
+     * enabled
+     */
     void startPopupTimer();
 
     /**
@@ -128,6 +144,7 @@ class SKETCHER_API ToolButtonWithPopup : public QToolButton
     float m_popup_delay = 250;
     bool m_show_popup_indicator = true;
     bool m_show_popup_indicator_on_hover = false;
+    bool m_popup_enabled = true;
 };
 
 } // namespace sketcher

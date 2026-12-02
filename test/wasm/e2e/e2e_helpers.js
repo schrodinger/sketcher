@@ -151,6 +151,25 @@ export async function requireRect(page, selector) {
 }
 
 /**
+ * Resize the browser viewport and wait for Qt to see the new canvas size,
+ * which only happens once the browser's ResizeObserver fires
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {number} width
+ * @param {number} height
+ */
+export async function setViewportSize(page, width, height) {
+  const before = await requireRect(page, 'widget:view');
+  await page.setViewportSize({ width, height });
+  await expect
+    .poll(async () => {
+      const view = await getRect(page, 'widget:view');
+      return view !== null && (view.width !== before.width || view.height !== before.height);
+    })
+    .toBe(true);
+}
+
+/**
  * Return a widget's state, failing if no widget has that objectName.
  *
  * Every widget reports "enabled" and "visible", and one the user can read text

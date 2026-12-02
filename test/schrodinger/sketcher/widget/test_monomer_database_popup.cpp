@@ -1502,6 +1502,61 @@ BOOST_AUTO_TEST_CASE(remembered_values_across_reopening)
 }
 
 /**
+ * showPopupWithFilter() opens the popup at the usual anchor with exactly the
+ * given filter and an empty search, even on a page that would otherwise reset
+ * them. It keeps the sort, and a normal reopening on the same page keeps the
+ * filter.
+ */
+BOOST_AUTO_TEST_CASE(show_popup_with_filter)
+{
+    PopupFixture fixture;
+    load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
+    auto* popup = fixture.openPopup();
+    auto* table = get_monomer_db_table(*popup);
+    auto* search_box = get_search_box(*popup);
+    QTest::keyClicks(search_box, "pep");
+    table->sortByColumn(static_cast<int>(MonomerDbColumn::NAME),
+                        Qt::DescendingOrder);
+    const MonomerDbSort sort{MonomerDbColumn::NAME, false};
+    BOOST_REQUIRE(popup->getSort() == sort);
+    // leave Backbone and A remembered while they're inapplicable
+    auto* filter_popup = open_filter_popup(*popup);
+    set_polymer_type_checked(*filter_popup, "Structure", false);
+    choose_filter_item(*filter_popup, "monomer_type_combo", "Backbone");
+    choose_filter_item(*filter_popup, "natural_analog_combo", "A");
+    set_polymer_type_checked(*filter_popup, "Nucleic acid", true);
+    filter_popup->hide();
+    popup->hide();
+
+    // on the other page, showPopup() would reset the search and the filter
+    fixture.clickPageButton(false);
+    const auto draw_tool = fixture.model.getDrawTool();
+    const auto requested = make_natural_analog_filter(
+        MonomerDbPolymerType::PEPTIDE, NaturalAnalogFilter::SPECIFIC, "G");
+    popup->showPopupWithFilter(requested);
+    BOOST_TEST(popup->isVisible());
+    BOOST_TEST(is_next_to_monomer_db_button(fixture.widget, *popup));
+    // comparing the whole filter shows that the remembered values are gone
+    BOOST_CHECK(popup->getFilter() == requested);
+    BOOST_TEST(search_box->text().isEmpty());
+    BOOST_CHECK(popup->getSort() == sort);
+    BOOST_TEST(get_monomer_db_symbols(*table) ==
+                   (std::vector<std::string>{"Zeta"}),
+               boost::test_tools::per_element());
+    BOOST_TEST(get_match_count_text(*popup) == "1 match");
+    // opening the popup doesn't activate anything
+    BOOST_CHECK(fixture.model.getDrawTool() == draw_tool);
+    BOOST_TEST(get_selected_rows(*table).empty());
+    popup->hide();
+
+    // the page is recorded at close as usual, so a normal reopening on the same
+    // page keeps the filter
+    popup = fixture.openPopup();
+    BOOST_CHECK(popup->getFilter() == requested);
+    popup->hide();
+}
+
+/**
  * Hiding the Monomer Database popup, e.g. with the load link, also hides the
  * filter popup, and reopening on the same page keeps the filter
  */

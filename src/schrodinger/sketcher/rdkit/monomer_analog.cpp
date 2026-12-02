@@ -9,8 +9,9 @@ namespace schrodinger
 namespace sketcher
 {
 
-// dR has NATURAL_ANALOG=R, so it's not a key in the analog map. Pull R's
-// analogs (and R itself) into dR's popup for symmetry with R.
+// Nucleic acid buttons whose natural analog isn't their own symbol. dR has
+// NATURAL_ANALOG=R, so it's not a key in the analog map. Pull R's analogs (and
+// R itself) into dR's popup for symmetry with R.
 static const std::unordered_map<std::string, std::string>
     NA_ANALOG_LOOKUP_OVERRIDES = {{"dR", "R"}};
 
@@ -185,29 +186,38 @@ AnalogMap get_merged_na_analogs()
     return base;
 }
 
-std::vector<rdkit_extensions::MonomerInfo> get_analogs_for_na_button(
-    const std::string& symbol, const AnalogMap& analogs_by_na,
-    const std::unordered_map<std::string, std::string>& standard_names)
+std::string
+get_natural_analog_for_button(const std::string& symbol,
+                              rdkit_extensions::ChainType chain_type)
 {
-    std::vector<rdkit_extensions::MonomerInfo> analogs;
-    auto override_it = NA_ANALOG_LOOKUP_OVERRIDES.find(symbol);
-    const auto& lookup_key = override_it != NA_ANALOG_LOOKUP_OVERRIDES.end()
-                                 ? override_it->second
-                                 : symbol;
-    if (override_it != NA_ANALOG_LOOKUP_OVERRIDES.end()) {
-        auto parent_name_it = standard_names.find(lookup_key);
-        rdkit_extensions::MonomerInfo parent_entry;
-        parent_entry.symbol = lookup_key;
-        parent_entry.name = parent_name_it != standard_names.end()
-                                ? parent_name_it->second
-                                : lookup_key;
-        analogs.push_back(std::move(parent_entry));
+    if (chain_type != rdkit_extensions::ChainType::RNA &&
+        chain_type != rdkit_extensions::ChainType::DNA) {
+        // the overrides are nucleic acid symbols, e.g. dR is D-arginine for
+        // peptides
+        return symbol;
     }
-    auto analog_it = analogs_by_na.find(lookup_key);
-    if (analog_it != analogs_by_na.end()) {
+    auto override_it = NA_ANALOG_LOOKUP_OVERRIDES.find(symbol);
+    return override_it != NA_ANALOG_LOOKUP_OVERRIDES.end() ? override_it->second
+                                                           : symbol;
+}
+
+std::vector<std::string>
+get_analogs_for_button(const std::string& symbol,
+                       rdkit_extensions::ChainType chain_type,
+                       const AnalogMap& analogs_by_natural_analog)
+{
+    std::vector<std::string> analogs;
+    const auto natural_analog =
+        get_natural_analog_for_button(symbol, chain_type);
+    if (natural_analog != symbol) {
+        analogs.push_back(natural_analog);
+    }
+    auto analog_it = analogs_by_natural_analog.find(natural_analog);
+    if (analog_it != analogs_by_natural_analog.end()) {
         for (const auto& m : analog_it->second) {
-            if (m.symbol.value_or("") != symbol) {
-                analogs.push_back(m);
+            auto analog_symbol = m.symbol.value_or("");
+            if (analog_symbol != symbol) {
+                analogs.push_back(std::move(analog_symbol));
             }
         }
     }

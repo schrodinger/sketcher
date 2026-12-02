@@ -21,6 +21,7 @@
 
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/sketcher/widget/monomer_database_popup.h"
+#include "schrodinger/sketcher/widget/widget_utils.h"
 
 namespace schrodinger
 {
@@ -68,6 +69,21 @@ inline MonomerDatabasePopup* open_monomer_db_popup(QWidget& widget)
     BOOST_REQUIRE(popup != nullptr);
     BOOST_REQUIRE(popup->isVisible());
     return popup;
+}
+
+/**
+ * @return Whether the Monomer Database popup is placed next to the Monomer
+ * Database button in the given widget (e.g. a MonomerToolWidget), at its
+ * current size
+ */
+inline bool is_next_to_monomer_db_button(QWidget& widget,
+                                         const MonomerDatabasePopup& popup)
+{
+    auto* button = widget.findChild<QToolButton*>("monomer_db_btn");
+    BOOST_REQUIRE(button != nullptr);
+    return popup.pos() == calc_popup_position(popup.size(),
+                                              get_global_geometry(button),
+                                              get_popup_bounds(button));
 }
 
 /**
