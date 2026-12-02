@@ -58,7 +58,11 @@ using ResidueMap = std::map<ResidueKey, ResidueGeometry>;
 using AtomResidueMap = std::unordered_map<unsigned int, ResidueKey>;
 using ResidueKeys = std::set<ResidueKey>;
 using DisulfidePartners = std::map<ResidueKey, ResidueKey>;
-using LinearCounts = std::map<ResidueKey, size_t>;
+struct PhaseScore {
+    size_t linear_residues = 0;
+    bool incompatible_bend = false;
+};
+using PhaseScores = std::map<ResidueKey, PhaseScore>;
 
 bool has_atom_name(const RDKit::Atom* atom, std::string_view name)
 {
@@ -465,9 +469,22 @@ bool place_peptide_backbone_residue(const RDKit::ROMol& mol,
                              outward, output);
 
     output.setAtomPos(*carbonyl, target_carbonyl);
-    if (const auto oxygen = named_atom(mol, residue, "O")) {
-        output.setAtomPos(*oxygen, target_oxygen);
+    std::optional<unsigned int> oxygen;
+    for (const auto* neighbor :
+         mol.atomNeighbors(mol.getAtomWithIdx(*carbonyl))) {
+        const auto id = neighbor->getIdx();
+        if (neighbor->getAtomicNum() == 8 &&
+            std::ranges::binary_search(residue.atom_ids, id) &&
+            mol.getBondBetweenAtoms(*carbonyl, id)->getBondType() ==
+                RDKit::Bond::DOUBLE) {
+            oxygen = id;
+            break;
+        }
     }
+    if (!oxygen) {
+        return false;
+    }
+    output.setAtomPos(*oxygen, target_oxygen);
     place_terminal_amide_nitrogen(mol, residue, *nitrogen, *carbonyl,
                                   target_alpha, target_carbonyl, target_oxygen,
                                   output);
@@ -914,6 +931,7 @@ bool has_substituted_terminal_group(const RDKit::ROMol& mol,
 bool supports_guided_peptide_layout(const RDKit::ROMol& mol,
                                     const RDKit::ROMol& monomer_mol,
                                     const ResidueMap& residues,
+                                    const AtomResidueMap& atom_residue,
                                     const PeptideTopology& topology)
 {
     // The backbone placer walks paths from residues without incoming links.
@@ -934,6 +952,60 @@ bool supports_guided_peptide_layout(const RDKit::ROMol& mol,
             by_monomer.emplace(*residue.monomer_idx, key);
         }
         if (has_substituted_terminal_group(mol, residue)) {
+            return false;
+        }
+        const auto nitrogen = named_atom(mol, residue, "N");
+        const auto alpha = named_atom(mol, residue, "CA");
+        const auto carbonyl = named_atom(mol, residue, "C");
+        if (nitrogen && alpha && carbonyl) {
+            const auto sidechain = get_peptide_sidechain(
+                mol, residue, *nitrogen, *alpha, *carbonyl);
+            for (const auto* neighbor :
+                 mol.atomNeighbors(mol.getAtomWithIdx(*nitrogen))) {
+                const auto id = neighbor->getIdx();
+                // Proline closes its CA side chain at N. Other N-attached
+                // branches need placement rules that the guided path lacks.
+                if (id != *alpha && neighbor->getAtomicNum() != 1 &&
+                    std::ranges::binary_search(residue.atom_ids, id) &&
+                    !sidechain.atoms.contains(id)) {
+                    return false;
+                }
+            }
+        }
+    }
+    for (const auto* bond : mol.bonds()) {
+        const auto first = atom_residue.find(bond->getBeginAtomIdx());
+        const auto second = atom_residue.find(bond->getEndAtomIdx());
+        if (first == atom_residue.end() || second == atom_residue.end() ||
+            first->second == second->second) {
+            continue;
+        }
+        const auto& first_residue = residues.at(first->second);
+        const auto& second_residue = residues.at(second->second);
+        if (!first_residue.monomer_idx || !second_residue.monomer_idx) {
+            continue;
+        }
+        const auto has_backbone = [&](const auto& residue) {
+            return named_atom(mol, residue, "N") &&
+                   named_atom(mol, residue, "CA") &&
+                   named_atom(mol, residue, "C");
+        };
+        if (!has_backbone(first_residue) || !has_backbone(second_residue)) {
+            continue;
+        }
+        const auto* begin = bond->getBeginAtom();
+        const auto* end = bond->getEndAtom();
+        if (begin->getAtomicNum() == 16 && end->getAtomicNum() == 16) {
+            continue;
+        }
+        const auto link = topology.links.find(first->second);
+        const auto reverse_link = topology.links.find(second->second);
+        if (!((has_atom_name(begin, "C") && has_atom_name(end, "N") &&
+               link != topology.links.end() &&
+               link->second.next == second->second) ||
+              (has_atom_name(end, "C") && has_atom_name(begin, "N") &&
+               reverse_link != topology.links.end() &&
+               reverse_link->second.next == first->second))) {
             return false;
         }
     }
@@ -1259,7 +1331,7 @@ ResidueShape choose_peptide_shape(
     const std::vector<ResidueKey>& chain, std::vector<PeptideTurn>& turns,
     size_t index, double previous_side, const RDGeom::Point3D& previous_outward,
     const RDGeom::Point3D& frame_along, const RDGeom::Point3D& frame_normal,
-    PeptideShapeState& state)
+    PeptideShapeState& state, PhaseScore& score)
 {
     // Use the same CIS_N_CA or CIS_CA_CO shape for every residue in a bend.
     // Choose it from the bend direction relative to the preceding residue's
@@ -1278,10 +1350,11 @@ ResidueShape choose_peptide_shape(
         state.bend_shape = cross * turn.turn_side < 0 ? ResidueShape::CIS_N_CA
                                                       : ResidueShape::CIS_CA_CO;
         state.bend_end = index + turn.residue_count;
-        // Proline can use only CIS_N_CA in a bend because its ring closes
-        // at N. Keep that shape for the entire bend.
+        // Proline can use only CIS_N_CA because its ring closes at N.
+        // Mark this phase incompatible if the monomer turn needs CIS_CA_CO.
         if (state.bend_shape == ResidueShape::CIS_CA_CO &&
             bend_contains_proline(mol, residues, chain, turn)) {
+            score.incompatible_bend = true;
             state.bend_shape = ResidueShape::CIS_N_CA;
         }
     }
@@ -1385,8 +1458,8 @@ ResidueKeys place_peptide_chains(
     const RDKit::ROMol& mol, const RDKit::Conformer& monomer_conf,
     const ResidueMap& residues, const PeptideTopology& topology,
     const DisulfidePartners& disulfide_partners, double layout_scale,
-    const ResidueKeys& flipped_chain_starts,
-    LinearCounts& nonproline_linear_counts, RDKit::Conformer& output)
+    const ResidueKeys& flipped_chain_starts, PhaseScores& phase_scores,
+    RDKit::Conformer& output)
 {
     // Draw each peptide chain along the monomer path. Choose the residue
     // shapes and side-chain phase, place backbone atoms and endcaps, then
@@ -1424,7 +1497,7 @@ ResidueKeys place_peptide_chains(
             flipped_chain_starts.contains(start) ? 1.0 : -1.0;
         double first_side = 0;
         bool first_linear_cis_n_ca = false;
-        size_t chain_linear_count = 0;
+        PhaseScore score;
         RDGeom::Point3D previous_outward(0, 0, 0);
         PeptideShapeState shape_state;
         // Walk the chain in peptide order. Each shape determines both the
@@ -1438,11 +1511,11 @@ ResidueKeys place_peptide_chains(
             const auto shape = choose_peptide_shape(
                 mol, monomer_conf, residues, disulfide_partners, chain, turns,
                 i, previous_side, previous_outward, frame_along, frame_normal,
-                shape_state);
+                shape_state, score);
             // Count non-proline phase changes when comparing starting phases.
             if (initial_shape == ResidueShape::ALL_TRANS &&
                 shape == ResidueShape::LINEAR_CIS_N_CA) {
-                ++chain_linear_count;
+                ++score.linear_residues;
             }
             const auto linear_cis_n_ca = shape == ResidueShape::LINEAR_CIS_N_CA;
             const auto side = linear_cis_n_ca ? previous_side : -previous_side;
@@ -1497,7 +1570,7 @@ ResidueKeys place_peptide_chains(
                 }
             }
         }
-        nonproline_linear_counts[start] = chain_linear_count;
+        phase_scores[start] = score;
     }
 
     return placed_peptides;
@@ -2705,41 +2778,48 @@ void resolve_sidechain_clashes(const RDKit::ROMol& mol,
     improve_clashing_sidechain_pairs(mol, sidechains, context);
 }
 
-ResidueKeys place_peptide_chains_with_best_phase(
+std::optional<ResidueKeys> place_peptide_chains_with_best_phase(
     const RDKit::ROMol& mol, const RDKit::Conformer& monomer_conf,
     const ResidueMap& residues, const PeptideTopology& topology,
     const DisulfidePartners& disulfide_partners, double layout_scale,
     std::unique_ptr<RDKit::Conformer>& output)
 {
-    // Choose each chain's starting side-chain phase to minimize non-proline
-    // LINEAR_CIS_N_CA shapes. Draw both phases only when the default needs
-    // such a shape, and redraw a mixed phase only if chains disagree.
-    // First draw the default phase and count those shape changes.
-    LinearCounts default_counts;
+    // Prefer a phase that follows every bend, then minimize unnecessary
+    // LINEAR_CIS_N_CA shapes. Each chain can choose its own starting phase.
+    PhaseScores default_scores;
     auto placed_peptides = place_peptide_chains(
         mol, monomer_conf, residues, topology, disulfide_partners, layout_scale,
-        {}, default_counts, *output);
-    const auto has_linear_cis = std::ranges::any_of(
-        default_counts, [](const auto& entry) { return entry.second > 0; });
-    if (!has_linear_cis) {
+        {}, default_scores, *output);
+    const auto needs_other_phase =
+        std::ranges::any_of(default_scores, [](const auto& entry) {
+            return entry.second.incompatible_bend ||
+                   entry.second.linear_residues > 0;
+        });
+    if (!needs_other_phase) {
         return placed_peptides;
     }
 
     // Draw the opposite starting phase for every chain. Each chain may
     // choose its own phase; a tie keeps the default.
     ResidueKeys all_chain_starts;
-    for (const auto& entry : default_counts) {
+    for (const auto& entry : default_scores) {
         all_chain_starts.insert(entry.first);
     }
     auto flipped_output = std::make_unique<RDKit::Conformer>(mol.getNumAtoms());
     flipped_output->set3D(false);
-    LinearCounts flipped_counts;
+    PhaseScores flipped_scores;
     auto flipped_peptides = place_peptide_chains(
         mol, monomer_conf, residues, topology, disulfide_partners, layout_scale,
-        all_chain_starts, flipped_counts, *flipped_output);
+        all_chain_starts, flipped_scores, *flipped_output);
     ResidueKeys selected_flips;
-    for (const auto& [start, count] : default_counts) {
-        if (flipped_counts.at(start) < count) {
+    for (const auto& [start, score] : default_scores) {
+        const auto& flipped = flipped_scores.at(start);
+        if (score.incompatible_bend && flipped.incompatible_bend) {
+            return std::nullopt;
+        }
+        if ((score.incompatible_bend && !flipped.incompatible_bend) ||
+            (!flipped.incompatible_bend &&
+             flipped.linear_residues < score.linear_residues)) {
             selected_flips.insert(start);
         }
     }
@@ -2753,10 +2833,10 @@ ResidueKeys place_peptide_chains_with_best_phase(
     if (!selected_flips.empty()) {
         output = std::make_unique<RDKit::Conformer>(mol.getNumAtoms());
         output->set3D(false);
-        LinearCounts selected_counts;
+        PhaseScores selected_scores;
         return place_peptide_chains(mol, monomer_conf, residues, topology,
                                     disulfide_partners, layout_scale,
-                                    selected_flips, selected_counts, *output);
+                                    selected_flips, selected_scores, *output);
     }
     return placed_peptides;
 }
@@ -2781,7 +2861,7 @@ compute_atomistic_coords_using_monomer_layout(RDKit::ROMol& mol)
     const auto topology = find_peptide_links(mol, *monomer_mol, monomer_conf,
                                              residues, atom_residue);
     if (!supports_guided_peptide_layout(mol, *monomer_mol, residues,
-                                        topology) ||
+                                        atom_residue, topology) ||
         !supports_monomer_turns(mol, residues, topology)) {
         return std::nullopt;
     }
@@ -2791,9 +2871,12 @@ compute_atomistic_coords_using_monomer_layout(RDKit::ROMol& mol)
     const auto placed_peptides = place_peptide_chains_with_best_phase(
         mol, monomer_conf, residues, topology, disulfide_partners, layout_scale,
         output);
+    if (!placed_peptides) {
+        return std::nullopt;
+    }
     for (const auto& [source, link] : topology.links) {
-        if (!placed_peptides.contains(source) ||
-            !placed_peptides.contains(link.next)) {
+        if (!placed_peptides->contains(source) ||
+            !placed_peptides->contains(link.next)) {
             return std::nullopt;
         }
     }
@@ -2801,11 +2884,11 @@ compute_atomistic_coords_using_monomer_layout(RDKit::ROMol& mol)
     // Place everything outside the peptide backbone, correct explicit
     // backbone hydrogens, and resolve side-chain clashes last.
     place_remaining_residues(mol, *monomer_mol, monomer_conf, residues,
-                             atom_residue, placed_peptides, layout_scale,
+                             atom_residue, *placed_peptides, layout_scale,
                              *output);
-    place_backbone_hydrogens(mol, residues, placed_peptides, *output);
+    place_backbone_hydrogens(mol, residues, *placed_peptides, *output);
     resolve_sidechain_clashes(mol, residues, atom_residue, topology,
-                              placed_peptides, *output);
+                              *placed_peptides, *output);
 
     // Replace the old coordinates with the completed 2D conformer.
     clear_molfile_bond_stereo(mol);

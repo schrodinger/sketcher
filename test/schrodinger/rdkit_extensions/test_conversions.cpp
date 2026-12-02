@@ -265,6 +265,8 @@ BOOST_AUTO_TEST_CASE(TestUnsupportedPolymersUseRdkitCoordinates)
           "PEPTIDE1{A.A.[[*:1]NCCC(=O)[*:2]].G.G}$$$$V2.0",
           "PEPTIDE1{A.[[*:1]N[C@H](C(=O)OC)C]}$$$$V2.0",
           "PEPTIDE1{A.[[*:1]N[C@H](C(=O)NC)C]}$$$$V2.0",
+          "PEPTIDE1{A.[meA].[meA].A}$$$$V2.0",
+          "PEPTIDE1{C}|PEPTIDE2{A.D.P}$PEPTIDE2,PEPTIDE1,2:R3-1:R1$$$V2.0",
           "PEPTIDE1{C.A.C.C.A.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3|"
           "PEPTIDE1,PEPTIDE1,4:R3-6:R3$$$"}) {
         auto monomers = helm::helm_to_rdkit(helm);
@@ -283,6 +285,36 @@ BOOST_AUTO_TEST_CASE(TestUnsupportedPolymersUseRdkitCoordinates)
                 BOOST_TEST(std::hypot(delta.x, delta.y) < 1e-5);
             }
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestCarbonylOxygenWithNonstandardName)
+{
+    // An existing oxygen name must not leave the double-bonded O behind
+    // when the backbone takes a turn.
+    auto monomers =
+        helm::helm_to_rdkit("PEPTIDE1{A.A.A.A.A.A.A.A.A.A.A}$$$$V2.0");
+    auto expected = toAtomistic(*monomers);
+    auto actual = toAtomistic(*monomers);
+    bool renamed = false;
+    for (auto* atom : actual->atoms()) {
+        auto* info =
+            dynamic_cast<RDKit::AtomPDBResidueInfo*>(atom->getMonomerInfo());
+        if (info && info->getResidueNumber() == 5 &&
+            info->getName().find('O') != std::string::npos &&
+            atom->getAtomicNum() == 8) {
+            info->setName(" OX ");
+            renamed = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(renamed);
+    compute2DCoords(*expected);
+    compute2DCoords(*actual);
+    for (unsigned int i = 0; i < actual->getNumAtoms(); ++i) {
+        const auto delta = actual->getConformer().getAtomPos(i) -
+                           expected->getConformer().getAtomPos(i);
+        BOOST_TEST(std::hypot(delta.x, delta.y) < 1e-5);
     }
 }
 
@@ -812,19 +844,25 @@ BOOST_AUTO_TEST_CASE(TestTerminalInlinePeptideWithoutR2)
     BOOST_TEST(checked_acid_oxygen);
 }
 
-BOOST_AUTO_TEST_CASE(TestTerminalInlinePeptideAmideFollowsTurn)
+BOOST_AUTO_TEST_CASE(TestNSubstitutedPeptideUsesRdkitLayout)
 {
-    // A final SMILES residue can contain its own amide N and lack R2;
-    // check its backbone, return arm, and terminal C-N length.
+    // The internal N-methyl branch needs placement rules outside the guided
+    // path. RDKit keeps its bonds intact, including the final amide.
     const auto helm_string =
         R"HELM(PEPTIDE1{[ac].[dC].G.[*N(C)[C@@H](C(=O)*)CCCN=C(N)N |$_R1;;;;;;_R2;;;;;;;$|].G.[dD].[*N[C@@H](C(=O)N)C(C)(C)S* |$_R1;;;;;;;;;;_R3$|]}$PEPTIDE1,PEPTIDE1,2:R3-7:R3$$$)HELM";
     auto monomers = helm::helm_to_rdkit(helm_string);
     auto mol = toAtomistic(*monomers);
+    auto expected = toAtomistic(*monomers);
     compute2DCoords(*mol);
+    compute2DCoords(*expected, {}, false);
+    for (unsigned int i = 0; i < mol->getNumAtoms(); ++i) {
+        const auto delta = mol->getConformer().getAtomPos(i) -
+                           expected->getConformer().getAtomPos(i);
+        BOOST_TEST(std::hypot(delta.x, delta.y) < 1e-5);
+    }
     const auto positions = residue_atom_positions(*mol);
 
-    // The terminal amide has no R2. Its N-CA-C(=O) backbone still belongs
-    // to the peptide chain, so every peptide bond keeps a normal length.
+    // The terminal amide has no R2; its atoms and bonds are still present.
     for (int number : {4, 7})
         for (const auto* name : {"N", "CA", "C", "O"})
             BOOST_TEST(positions.at(number).contains(name));
@@ -851,7 +889,7 @@ BOOST_AUTO_TEST_CASE(TestTerminalInlinePeptideAmideFollowsTurn)
             const auto delta = conf.getAtomPos(amide->getIdx()) -
                                conf.getAtomPos(carbonyl->getIdx());
             BOOST_TEST(std::abs(std::hypot(delta.x, delta.y) -
-                                RDDepict::BOND_LEN * 0.7) < 1e-5);
+                                RDDepict::BOND_LEN) < 1e-5);
             checked_amide = true;
         }
     }
@@ -1043,6 +1081,20 @@ BOOST_AUTO_TEST_CASE(TestProlineInTurnPrefersFlippedPhase)
             std::atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
         BOOST_TEST(std::abs(turn + std::numbers::pi / 3) < 1e-5);
     }
+}
+
+BOOST_AUTO_TEST_CASE(TestAllProlineTurnTriesBothPhases)
+{
+    // No non-proline residue can trigger the old phase retry. The return
+    // arm still needs to point opposite the incoming arm.
+    auto monomers =
+        helm::helm_to_rdkit("PEPTIDE1{P.P.P.P.P.P.P.P.P.P.P}$$$$V2.0");
+    auto mol = toAtomistic(*monomers);
+    compute2DCoords(*mol);
+    const auto positions = residue_atom_positions(*mol);
+    const auto upper = positions.at(3).at("C") - positions.at(3).at("N");
+    const auto lower = positions.at(9).at("C") - positions.at(9).at("N");
+    BOOST_TEST(upper.x * lower.x + upper.y * lower.y < 0);
 }
 
 BOOST_AUTO_TEST_CASE(TestThreeResidueTurnNeedsNoAngleCorrection)
