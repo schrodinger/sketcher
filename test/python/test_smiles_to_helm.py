@@ -4,7 +4,11 @@ import subprocess
 
 import pytest
 
-SMILES_TO_HELM = 'sketcher_app/smiles_to_helm'
+# Use an absolute path to specify the executable location, since Windows won't
+# search the working directory for a relative path when
+# NoDefaultCurrentDirectoryInExePath is set, which is the default for Claude.
+# Note that the tests run from the build directory.
+SMILES_TO_HELM = os.path.abspath('sketcher_app/smiles_to_helm')
 
 DB_ENV_VAR = 'SCHRODINGER_CUSTOM_MONOMER_DB_PATH'
 
