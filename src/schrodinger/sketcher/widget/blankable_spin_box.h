@@ -20,10 +20,11 @@ class SKETCHER_API BlankableSpinBox : public QSpinBox
   public:
     BlankableSpinBox(QWidget* parent = nullptr);
 
-    // reimplement QSpinBox methods to account for the blank sentinel value.
+    // Reimplemented QSpinBox methods to account for the blank sentinel value.
     // Note that these methods are *not* virtual in QSpinBox, so do not call
     // them on a BlankableSpinBox pointer that has been cast to a QSpinBox
     // pointer.
+    int minimum() const;
     void setMinimum(int minimum);
     void setRange(int minimum, int maximum);
 
@@ -47,6 +48,12 @@ class SKETCHER_API BlankableSpinBox : public QSpinBox
     // prevent clients from calling the value method, as they should use
     // optionalValue instead
     using QSpinBox::value;
+
+    /**
+     * @return the QSpinBox value that represents a blank spin box, which is
+     * one less than the minimum
+     */
+    int blankValue() const;
 
     /**
      * Display the clear button if and only if the spin box contains a non-empty
