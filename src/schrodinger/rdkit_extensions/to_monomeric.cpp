@@ -4,11 +4,15 @@
 #include <cassert>
 #include <chrono>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <set>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <boost/json.hpp>
 #include <fmt/format.h>
@@ -25,6 +29,7 @@
 #include <rdkit/GraphMol/SubstanceGroup.h>
 
 #include "schrodinger/rdkit_extensions/monomer_database.h"
+#include "schrodinger/rdkit_extensions/monomer_core_query.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/rdkit_extensions/monomer_utils.h"
 #include "schrodinger/rdkit_extensions/helm.h"
@@ -105,18 +110,88 @@ static const ResidueQuery GLYCINE_AMINO_ACID_QUERY{prepare_static_mol_query(
 static const std::unordered_map<std::string, ChainType> BIOVIA_CHAIN_TYPE_MAP =
     {{"AA", ChainType::PEPTIDE}};
 
+struct MonomerLookupSignature {
+    std::vector<unsigned int> atom_indices;
+    unsigned int r1;
+    unsigned int r2;
+    unsigned int r3;
+    unsigned int terminal_atom;
+
+    bool operator==(const MonomerLookupSignature&) const = default;
+};
+
 struct MonomerMatch {
     std::vector<unsigned int> atom_indices = {}; // atom indices of the match
-    unsigned int r1 = NO_ATTACHMENT;             // attachment point 1
-    unsigned int r2 = NO_ATTACHMENT;             // attachment point 2
-    unsigned int r3 = NO_ATTACHMENT;             // attachment point 3
-    unsigned int terminal_atom = NO_ATTACHMENT;  // terminal OH
+    std::optional<MonomerID> database_id;
+    // Linkage detection can change an attachment after a failed lookup.
+    std::optional<MonomerLookupSignature> failed_lookup_signature;
+    unsigned int r1 = NO_ATTACHMENT;            // attachment point 1
+    unsigned int r2 = NO_ATTACHMENT;            // attachment point 2
+    unsigned int r3 = NO_ATTACHMENT;            // attachment point 3
+    unsigned int terminal_atom = NO_ATTACHMENT; // terminal OH
 
     // second attachment point 2; this is used in rare cases where a candidate
     // monomer has two atoms that are connected to r1 in another monomer.
     unsigned int r2prime = NO_ATTACHMENT;
     int chain_idx = 1;
 };
+
+using CoreAttachmentMap = std::unordered_map<unsigned int, unsigned int>;
+
+struct MonomerLookupResult {
+    MonomerID id;
+    std::optional<CoreAttachmentMap> attachment_atoms;
+};
+
+/** Cache full database records for the lifetime of one conversion. */
+class MonomerInfoCache
+{
+  public:
+    const MonomerInfo& get(const std::string& symbol, ChainType chain_type)
+    {
+        auto key = std::make_pair(symbol, chain_type);
+        auto it = m_infos.find(key);
+        if (it == m_infos.end()) {
+            auto info =
+                MonomerDatabase::instance().getMonomerInfo(symbol, chain_type);
+            it = m_infos.emplace(std::move(key), std::move(info)).first;
+        }
+        return it->second;
+    }
+
+  private:
+    std::map<std::pair<std::string, ChainType>, MonomerInfo> m_infos;
+};
+
+/**
+ * Check whether a fragment is exactly the given monomer, as defined by its
+ * CORE_SMILES and RGROUPS, and find which atoms are its attachment points.
+ *
+ * Every combination of the core with or without each of its leaving groups
+ * is built (see makeCoreRGroupVariant()); the fragment matches if it has the
+ * same number of atoms and bonds as some combination and contains it as a
+ * substructure, i.e. the whole fragment matches. Hydrogen counts are not
+ * compared; stereochemistry is compared only if use_chirality is true.
+ *
+ * All matches, across all combinations, must assign each R number to the
+ * same atom. If symmetry allows different assignments, or there are too many
+ * matches (>= 1000) to check, the result is treated as no match.
+ *
+ * @param monomer_frag fragment prepared with
+ *     prepareMonomerFragmentForCoreMatch(); every atom must have
+ *     REFERENCE_IDX (as set by ExtractMolFragment()).
+ * @param monomer_info monomer with non-empty CORE_SMILES and RGROUPS.
+ * @param use_chirality whether to compare stereochemistry. When true,
+ *     combinations where a stereocenter's R-group is absent are skipped,
+ *     since its stereo can't be compared across the cut bond.
+ * @return map from R number to the attachment atom's index in the original
+ *     molecule (REFERENCE_IDX), for every R number in the core; or
+ *     std::nullopt if the fragment doesn't match or the match is ambiguous.
+ */
+std::optional<CoreAttachmentMap>
+matchMonomerDefinition(const RDKit::ROMol& monomer_frag,
+                       const MonomerInfo& monomer_info,
+                       bool use_chirality = true);
 
 struct Linkage {
     unsigned int monomer_idx1;
@@ -138,6 +213,20 @@ struct Linkage {
         return fmt::format("R{}-R{}", attach_from, attach_to);
     }
 };
+
+/**
+ * Normalize an extracted residue for matching against CORE_SMILES/RGROUPS
+ * variants. ExtractMolFragment() skips sanitization, so refresh the property
+ * cache without strict valence checks before removing explicit hydrogens.
+ * The database variants are matched without those hydrogens; recomputing
+ * aromaticity afterward also makes ring atoms and bonds comparable.
+ */
+void prepareMonomerFragmentForCoreMatch(RDKit::RWMol& monomer_frag)
+{
+    monomer_frag.updatePropertyCache(false);
+    removeHs(monomer_frag);
+    RDKit::MolOps::setAromaticity(monomer_frag);
+}
 
 bool alreadyMatched(const RDKit::ROMol& mol, const RDKit::MatchVectType& match)
 {
@@ -265,7 +354,8 @@ void decorateFragment(RDKit::RWMol& mol_fragment, const MonomerMatch& monomer,
 
 // Search for the mol_fragment in the database. The fragment should have
 // dummy atoms next to the attachment points and not have a terminal atom.
-std::optional<MonomerID> findHelmSymbol(const RDKit::ROMol& mol_fragment)
+std::optional<MonomerID>
+findHelmSymbolBySmiles(const RDKit::ROMol& mol_fragment)
 {
     const auto& monomers_by_smiles =
         MonomerDatabase::instance().getEnumeratedCoreSmiles();
@@ -284,8 +374,63 @@ std::optional<MonomerID> findHelmSymbol(const RDKit::ROMol& mol_fragment)
     return std::nullopt;
 }
 
-std::optional<MonomerID> findHelmSymbol(const RDKit::ROMol& atomistic_mol,
-                                        const MonomerMatch& monomer)
+std::optional<MonomerLookupResult>
+findHelmSymbol(const RDKit::ROMol& mol_fragment,
+               MonomerInfoCache& monomer_info_cache,
+               bool accept_ambiguous_core = false)
+{
+    if (auto id = findHelmSymbolBySmiles(mol_fragment)) {
+        return MonomerLookupResult{std::move(*id), std::nullopt};
+    }
+
+    RDKit::RWMol plain_fragment(mol_fragment);
+    // Queue removals so atom indices stay stable during iteration.
+    plain_fragment.beginBatchEdit();
+    for (const auto* atom : plain_fragment.atoms()) {
+        if (atom->getAtomicNum() == 0 && !atom->hasProp(REFERENCE_IDX)) {
+            plain_fragment.removeAtom(atom->getIdx());
+        }
+    }
+    plain_fragment.commitBatchEdit();
+
+    auto& database = MonomerDatabase::instance();
+    const auto& monomers_by_smiles = database.getEnumeratedCoreRGroupSmiles();
+    auto key = coreRGroupLookupKey(plain_fragment);
+    if (!key) {
+        return std::nullopt;
+    }
+    auto found = monomers_by_smiles.find(*key);
+    if (found == monomers_by_smiles.end()) {
+        return std::nullopt;
+    }
+
+    prepareMonomerFragmentForCoreMatch(plain_fragment);
+    std::optional<MonomerLookupResult> candidate;
+    for (const auto& id : found->second) {
+        const auto& db_monomer =
+            monomer_info_cache.get(id.symbol, id.chain_type);
+        auto attachment_atoms =
+            matchMonomerDefinition(plain_fragment, db_monomer);
+        if (!attachment_atoms) {
+            continue;
+        }
+        MonomerLookupResult match{id, std::move(*attachment_atoms)};
+        if (accept_ambiguous_core) {
+            return match;
+        }
+        if (candidate &&
+            (!(candidate->id == match.id) ||
+             candidate->attachment_atoms != match.attachment_atoms)) {
+            return std::nullopt;
+        }
+        candidate = std::move(match);
+    }
+    return candidate;
+}
+
+std::optional<MonomerLookupResult>
+findHelmSymbol(const RDKit::ROMol& atomistic_mol, const MonomerMatch& monomer,
+               MonomerInfoCache& monomer_info_cache)
 {
     PRINT("findHelmSymbol {}\n", fmt::join(monomer.atom_indices, " "));
     PRINT("  rs: {} {} {} {}\n", monomer.r1, monomer.r2, monomer.r3,
@@ -296,12 +441,64 @@ std::optional<MonomerID> findHelmSymbol(const RDKit::ROMol& atomistic_mol,
             auto mol_fragment =
                 ExtractMolFragment(atomistic_mol, monomer.atom_indices, false);
             decorateFragment(*mol_fragment, monomer, with_r1, remove_terminal);
-            if (auto monomer_id = findHelmSymbol(*mol_fragment); monomer_id) {
-                return monomer_id;
+            if (auto id = findHelmSymbolBySmiles(*mol_fragment)) {
+                std::optional<CoreAttachmentMap> attachment_atoms;
+                const auto& info =
+                    monomer_info_cache.get(id->symbol, id->chain_type);
+                if (info.core_smiles && !info.core_smiles->empty() &&
+                    info.rgroups && !info.rgroups->empty() &&
+                    *info.rgroups != "\"\"") {
+                    auto original_fragment = ExtractMolFragment(
+                        atomistic_mol, monomer.atom_indices, false);
+                    prepareMonomerFragmentForCoreMatch(*original_fragment);
+                    attachment_atoms =
+                        matchMonomerDefinition(*original_fragment, info);
+                }
+                return MonomerLookupResult{std::move(*id),
+                                           std::move(attachment_atoms)};
             }
         }
     }
-    return {};
+
+    auto mol_fragment =
+        ExtractMolFragment(atomistic_mol, monomer.atom_indices, false);
+    return findHelmSymbol(*mol_fragment, monomer_info_cache);
+}
+
+std::optional<MonomerLookupResult>
+findHelmSymbolWithCachedMiss(const RDKit::ROMol& atomistic_mol,
+                             MonomerMatch& monomer,
+                             MonomerInfoCache& monomer_info_cache)
+{
+    if (monomer.failed_lookup_signature &&
+        *monomer.failed_lookup_signature ==
+            MonomerLookupSignature{monomer.atom_indices, monomer.r1, monomer.r2,
+                                   monomer.r3, monomer.terminal_atom}) {
+        return std::nullopt;
+    }
+
+    auto match = findHelmSymbol(atomistic_mol, monomer, monomer_info_cache);
+    if (!match) {
+        monomer.failed_lookup_signature =
+            MonomerLookupSignature{monomer.atom_indices, monomer.r1, monomer.r2,
+                                   monomer.r3, monomer.terminal_atom};
+    } else {
+        monomer.failed_lookup_signature.reset();
+    }
+    return match;
+}
+
+std::optional<MonomerID>
+findMonomerIdForBuild(const RDKit::ROMol& atomistic_mol, MonomerMatch& monomer,
+                      MonomerInfoCache& monomer_info_cache)
+{
+    if (!monomer.database_id) {
+        if (auto match = findHelmSymbolWithCachedMiss(atomistic_mol, monomer,
+                                                      monomer_info_cache)) {
+            monomer.database_id = std::move(match->id);
+        }
+    }
+    return monomer.database_id;
 }
 
 /*
@@ -451,7 +648,8 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
                                std::vector<MonomerMatch>& monomers,
                                const std::vector<unsigned int>& candidate_atoms,
                                unsigned int attch_at_idx1,
-                               unsigned int attch_at_idx2)
+                               unsigned int attch_at_idx2,
+                               MonomerInfoCache& monomer_info_cache)
 {
     // This represents a possible cut point to use when we don't find any
     // matches in the monomer database.
@@ -525,8 +723,11 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
         ref_r3_atom->setProp<unsigned int>(ATTACH_NUM, 3);
         auto& monomer = monomers[monomer_idx];
         monomer.r3 = ref_r3_atom_idx;
+        const bool keep_terminal_atom =
+            std::ranges::find(monomer.atom_indices, monomer.terminal_atom) !=
+            monomer.atom_indices.end();
         monomer.atom_indices.clear();
-        if (monomer.terminal_atom != NO_ATTACHMENT) {
+        if (keep_terminal_atom) {
             monomer.atom_indices.push_back(monomer.terminal_atom);
         }
         for (auto* atom : test_mol.atoms()) {
@@ -582,7 +783,6 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
     auto disulfide_bonds = getBondMatches(*fragment1, *disulfide_query);
 
     std::vector<CutCandidate> cut_candidates;
-
     // Loop back through the paths, searching for the cut point.
     for (size_t i = 0; i < path1.size() - 1; i++) {
         auto near_atom_idx1 = path1[i];
@@ -601,7 +801,8 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
         auto test_mol2 =
             make_test_mol(*fragment2, near_atom_idx2, far_atom_idx2);
 
-        if (findHelmSymbol(*test_mol1) || findHelmSymbol(*test_mol2)) {
+        if (findHelmSymbol(*test_mol1, monomer_info_cache, true) ||
+            findHelmSymbol(*test_mol2, monomer_info_cache, true)) {
             // Found a cut!
             PRINT("found a cut1 {}-{}\n", near_atom_idx1, far_atom_idx1);
 
@@ -707,7 +908,8 @@ getSidechainAtoms(const RDKit::ROMol& atomistic_mol, unsigned int monomer_idx,
 
 void addSidechainToMonomer(const RDKit::ROMol& atomistic_mol,
                            std::vector<MonomerMatch>& monomers,
-                           unsigned int monomer_idx, unsigned int attch_at_idx)
+                           unsigned int monomer_idx, unsigned int attch_at_idx,
+                           MonomerInfoCache& monomer_info_cache)
 {
     auto [visited_atoms, attch_at_idx2] =
         getSidechainAtoms(atomistic_mol, monomer_idx, attch_at_idx);
@@ -728,7 +930,8 @@ void addSidechainToMonomer(const RDKit::ROMol& atomistic_mol,
         // sidechain actually ends and the other one begins. This call sets the
         // atom properties for both monomers' sidechains.
         partitionLinkingSidechain(atomistic_mol, monomers, visited_atoms,
-                                  attch_at_idx, *attch_at_idx2);
+                                  attch_at_idx, *attch_at_idx2,
+                                  monomer_info_cache);
     }
 }
 
@@ -809,7 +1012,8 @@ bool formsFunkyRing(const RDKit::ROMol& atomistic_mol,
 // monomer by more than one bond.
 void considerMerge(const RDKit::ROMol& atomistic_mol,
                    std::vector<MonomerMatch>& monomers, unsigned int atom_idx,
-                   std::vector<MonomerMatch>& terminal_monomers)
+                   std::vector<MonomerMatch>& terminal_monomers,
+                   MonomerInfoCache& monomer_info_cache)
 {
     assert(!terminal_monomers.empty());
 
@@ -887,7 +1091,7 @@ void considerMerge(const RDKit::ROMol& atomistic_mol,
             candidate.atom_indices.begin(), candidate.atom_indices.end());
     }
     fix_query_monomer(monomer_merge_all);
-    if (findHelmSymbol(atomistic_mol, monomer_merge_all)) {
+    if (findHelmSymbol(atomistic_mol, monomer_merge_all, monomer_info_cache)) {
         accept_merge(monomer_merge_all);
         terminal_monomers.clear();
         PRINT("merged all due to symbol match: {}\n",
@@ -903,7 +1107,8 @@ void considerMerge(const RDKit::ROMol& atomistic_mol,
             monomer_merge_one.atom_indices.insert(
                 monomer_merge_one.atom_indices.end(),
                 candidate->atom_indices.begin(), candidate->atom_indices.end());
-            if (findHelmSymbol(atomistic_mol, monomer_merge_one)) {
+            if (findHelmSymbol(atomistic_mol, monomer_merge_one,
+                               monomer_info_cache)) {
                 accept_merge(monomer_merge_one);
                 terminal_monomers.erase(candidate);
                 PRINT("merged one due to symbol match: {}\n",
@@ -944,7 +1149,8 @@ void considerMerge(const RDKit::ROMol& atomistic_mol,
 }
 
 void groupRemainingAtoms(const RDKit::ROMol& atomistic_mol,
-                         std::vector<MonomerMatch>& monomers)
+                         std::vector<MonomerMatch>& monomers,
+                         MonomerInfoCache& monomer_info_cache)
 {
     /*
      * Group all remaining atoms into their own monomers by connectivity.
@@ -1062,7 +1268,8 @@ void groupRemainingAtoms(const RDKit::ROMol& atomistic_mol,
 
     // Process terminal monomers...
     for (auto& [atom_idx, candidate_monomers] : terminal_monomers) {
-        considerMerge(atomistic_mol, monomers, atom_idx, candidate_monomers);
+        considerMerge(atomistic_mol, monomers, atom_idx, candidate_monomers,
+                      monomer_info_cache);
 
         // Add any unmerged terminal monomers to the list.
         for (auto& candidate : candidate_monomers) {
@@ -1133,7 +1340,7 @@ void detectLinkages(const RDKit::ROMol& atomistic_mol,
                 linkages.emplace_back(monomer_idx2, monomer_idx1, attach_num2,
                                       attach_num1);
             } else {
-                if (attach_num1 == attach_num2 && attach_num1 != 3) {
+                if (attach_num1 == attach_num2 && attach_num1 < 3) {
                     throw std::runtime_error(fmt::format(
                         "Monomers {} and {} are connected with "
                         "the same attachment point {}, something is wrong",
@@ -1189,6 +1396,7 @@ void checkBackboneAttachmentPointsUsedOnce(const std::vector<Linkage>& linkages)
  */
 void identifyMonomers(RDKit::RWMol& atomistic_mol,
                       std::vector<MonomerMatch>& monomers, bool complex_mode,
+                      MonomerInfoCache& monomer_info_cache,
                       bool reject_overlapping = false)
 {
     // Approach for identifying monomers:
@@ -1226,9 +1434,9 @@ void identifyMonomers(RDKit::RWMol& atomistic_mol,
     // Add sidechains to monomers (if not specified in the above queries)
     for (const auto& [monomer_idx, sidechain_attach] : sidechain_attch_pts) {
         addSidechainToMonomer(atomistic_mol, monomers, monomer_idx,
-                              sidechain_attach);
+                              sidechain_attach, monomer_info_cache);
     }
-    groupRemainingAtoms(atomistic_mol, monomers);
+    groupRemainingAtoms(atomistic_mol, monomers, monomer_info_cache);
 
     for (auto atom : atomistic_mol.atoms()) {
         atom->clearProp(CONTESTED);
@@ -1246,7 +1454,8 @@ void identifyMonomers(RDKit::RWMol& atomistic_mol,
 boost::shared_ptr<RDKit::RWMol>
 buildMonomerMol(const RDKit::ROMol& atomistic_mol,
                 std::vector<MonomerMatch>& monomers,
-                std::vector<Linkage>& linkages, bool allow_smiles)
+                std::vector<Linkage>& linkages, bool allow_smiles,
+                MonomerInfoCache& monomer_info_cache)
 {
     auto monomer_mol = boost::make_shared<RDKit::RWMol>();
 
@@ -1258,7 +1467,8 @@ buildMonomerMol(const RDKit::ROMol& atomistic_mol,
     // structure into a single CHEM smiles monomer.
     if (monomers.size() == 1) {
         auto& monomer = monomers.front();
-        auto monomer_id = findHelmSymbol(atomistic_mol, monomer);
+        auto monomer_id =
+            findMonomerIdForBuild(atomistic_mol, monomer, monomer_info_cache);
         if (!monomer_id && allow_smiles) {
             addMonomer(*monomer_mol, RDKit::MolToSmiles(atomistic_mol), 1,
                        "CHEM1", MonomerType::SMILES);
@@ -1268,13 +1478,14 @@ buildMonomerMol(const RDKit::ROMol& atomistic_mol,
 
     int residue_num = 1;
     int prev_chain_idx = -1;
-    for (const auto& monomer : monomers) {
+    for (auto& monomer : monomers) {
         if (monomer.chain_idx != prev_chain_idx) {
             // Start a new chain.
             residue_num = 1;
             prev_chain_idx = monomer.chain_idx;
         }
-        auto monomer_id = findHelmSymbol(atomistic_mol, monomer);
+        auto monomer_id =
+            findMonomerIdForBuild(atomistic_mol, monomer, monomer_info_cache);
         auto chain_id =
             monomer_id ? fmt::format("{}{}", toString(monomer_id->chain_type),
                                      monomer.chain_idx)
@@ -1290,40 +1501,18 @@ buildMonomerMol(const RDKit::ROMol& atomistic_mol,
                   monomer.chain_idx, residue_num);
             addMonomer(*monomer_mol, monomer_id->symbol, residue_num, chain_id);
         } else if (allow_smiles) {
-            // We need to add R1/R2 attachment points to the monomer
-            RDKit::RWMol atomistic_copy(atomistic_mol);
-
-            static constexpr const char* ATTCH_PROP = "attach";
-            if (monomer.r1 != NO_ATTACHMENT) {
-                atomistic_mol.getAtomWithIdx(monomer.r1)
-                    ->setProp<unsigned int>(ATTCH_PROP, 1);
-            }
-            if (monomer.r2 != NO_ATTACHMENT) {
-                atomistic_mol.getAtomWithIdx(monomer.r2)
-                    ->setProp<unsigned int>(ATTCH_PROP, 2);
-            }
-            if (monomer.r3 != NO_ATTACHMENT) {
-                // Check if this monomer actually has an R3 attachment point
-                bool has_r3 = false;
-                auto this_at = atomistic_mol.getAtomWithIdx(monomer.r3);
-                auto monomer_idx = this_at->getProp<unsigned int>(MONOMER_IDX);
-                for (auto& neigh : atomistic_mol.atomNeighbors(this_at)) {
-                    unsigned int neigh_monomer_idx = NO_ATTACHMENT;
-                    if (neigh->getPropIfPresent(MONOMER_IDX,
-                                                neigh_monomer_idx) &&
-                        neigh_monomer_idx != monomer_idx) {
-                        has_r3 = true;
-                        break;
-                    }
-                }
-                if (has_r3) {
-                    atomistic_mol.getAtomWithIdx(monomer.r3)
-                        ->setProp<unsigned int>(ATTCH_PROP, 3);
-                }
-            }
-
             auto mol_fragment =
                 ExtractMolFragment(atomistic_mol, monomer.atom_indices, false);
+            const std::unordered_set<unsigned int> fragment_atoms(
+                monomer.atom_indices.begin(), monomer.atom_indices.end());
+            const bool has_terminal_r2_oxygen =
+                monomer.r2 != NO_ATTACHMENT &&
+                monomer.terminal_atom != NO_ATTACHMENT &&
+                fragment_atoms.contains(monomer.terminal_atom) &&
+                atomistic_mol.getAtomWithIdx(monomer.terminal_atom)
+                        ->getAtomicNum() == 8 &&
+                atomistic_mol.getBondBetweenAtoms(monomer.r2,
+                                                  monomer.terminal_atom);
 
             static constexpr bool update_label = true;
             static constexpr bool take_ownership = true;
@@ -1334,17 +1523,46 @@ buildMonomerMol(const RDKit::ROMol& atomistic_mol,
             const auto num_atoms = mol_fragment->getNumAtoms();
             for (auto i = 0u; i < num_atoms; ++i) {
                 auto at = mol_fragment->getAtomWithIdx(i);
-                unsigned int map_no;
-                if (at->getPropIfPresent(ATTCH_PROP, map_no)) {
-                    // add dummy atom with this attachment point
-                    auto new_at = new RDKit::Atom(0);
-                    new_at->setProp(RDKit::common_properties::molAtomMapNumber,
-                                    map_no);
-                    auto new_at_idx = mol_fragment->addAtom(
-                        new_at, update_label, take_ownership);
-                    mol_fragment->addBond(new_at_idx, at->getIdx(),
-                                          RDKit::Bond::SINGLE);
+                const auto original_idx =
+                    at->getProp<unsigned int>(REFERENCE_IDX);
+                if (has_terminal_r2_oxygen &&
+                    original_idx == monomer.terminal_atom) {
+                    // The terminal oxygen is the R2 leaving group. Label it
+                    // instead of adding a second bond to the carbonyl carbon.
+                    at->setAtomMapNum(2);
+                    continue;
                 }
+                const unsigned int map_no = original_idx == monomer.r1   ? 1
+                                            : original_idx == monomer.r2 ? 2
+                                            : original_idx == monomer.r3 ? 3
+                                                                         : 0;
+                if (map_no == 0 || (map_no == 2 && has_terminal_r2_oxygen)) {
+                    continue;
+                }
+
+                // R2 and R3 dummies replace bonds removed by fragment
+                // extraction. A free R1 can still be represented by a dummy.
+                bool has_external_bond = false;
+                const auto* original_atom =
+                    atomistic_mol.getAtomWithIdx(original_idx);
+                for (const auto* neighbor :
+                     atomistic_mol.atomNeighbors(original_atom)) {
+                    if (!fragment_atoms.contains(neighbor->getIdx())) {
+                        has_external_bond = true;
+                        break;
+                    }
+                }
+                if (map_no != 1 && !has_external_bond) {
+                    continue;
+                }
+
+                auto new_at = new RDKit::Atom(0);
+                new_at->setProp(RDKit::common_properties::molAtomMapNumber,
+                                map_no);
+                auto new_at_idx =
+                    mol_fragment->addAtom(new_at, update_label, take_ownership);
+                mol_fragment->addBond(new_at_idx, at->getIdx(),
+                                      RDKit::Bond::SINGLE);
             }
             auto monomer_smiles = RDKit::MolToSmiles(*mol_fragment);
 
@@ -1662,19 +1880,120 @@ std::string getMonomerSmiles(RDKit::ROMol& mol,
     return RDKit::MolToSmiles(*mol_fragment);
 }
 
+std::optional<CoreAttachmentMap>
+matchMonomerDefinition(const RDKit::ROMol& monomer_frag,
+                       const MonomerInfo& monomer_info, bool use_chirality)
+{
+    auto core_query = parseCoreQuery(*monomer_info.core_smiles);
+    if (!core_query) {
+        return std::nullopt;
+    }
+    auto rgroups = parseRGroupQueries(*monomer_info.rgroups);
+    if (!rgroups) {
+        return std::nullopt;
+    }
+    // Plain hydrogen rgroups like R1 are unnecessary for matching
+    removePlainHydrogenRGroups(*rgroups);
+    if (rgroups->size() >= sizeof(size_t) * 8) {
+        return std::nullopt;
+    }
+
+    RDKit::SubstructMatchParameters match_params;
+    match_params.useChirality = use_chirality;
+    match_params.uniquify = false;
+    // Many matches to check for symmetry
+    constexpr unsigned int max_core_matches = 1000;
+    match_params.maxMatches = max_core_matches;
+    std::optional<CoreAttachmentMap> attachment_atoms;
+    const size_t variant_count = size_t{1} << rgroups->size();
+    for (size_t mask = 0; mask < variant_count; ++mask) {
+        auto variant =
+            makeCoreRGroupVariant(*core_query, *rgroups, mask, use_chirality);
+        if (!variant) {
+            continue;
+        }
+        // Substructure matching alone would allow extra atoms or bonds.
+        if (variant->getNumAtoms() != monomer_frag.getNumAtoms() ||
+            variant->getNumBonds() != monomer_frag.getNumBonds()) {
+            continue;
+        }
+
+        variant->updatePropertyCache(false);
+        RDKit::MolOps::setAromaticity(*variant);
+        auto matches =
+            RDKit::SubstructMatch(monomer_frag, *variant, match_params);
+        if (matches.size() >= max_core_matches) {
+            PRINT("CORE_SMILES match limit ({}) reached for monomer {}; "
+                  "rejecting candidate\n",
+                  max_core_matches, monomer_info.symbol.value_or("<unknown>"));
+            return std::nullopt;
+        }
+
+        for (const auto& match : matches) {
+            std::vector<unsigned int> query_to_fragment(variant->getNumAtoms());
+            for (const auto& [query_idx, fragment_idx] : match) {
+                query_to_fragment[query_idx] = fragment_idx;
+            }
+            CoreAttachmentMap current_attachment_atoms;
+            for (const auto& [number, query_idx] : core_query->attach_points) {
+                const auto fragment_idx = query_to_fragment[query_idx];
+                const auto original_idx =
+                    monomer_frag.getAtomWithIdx(fragment_idx)
+                        ->getProp<unsigned int>(REFERENCE_IDX);
+                current_attachment_atoms.emplace(number, original_idx);
+            }
+            // Symmetry away from attachment points does not change the map.
+            if (attachment_atoms &&
+                *attachment_atoms != current_attachment_atoms) {
+                PRINT("Ambiguous CORE_SMILES attachment points for monomer "
+                      "{}; rejecting candidate\n",
+                      monomer_info.symbol.value_or("<unknown>"));
+                return std::nullopt;
+            }
+            attachment_atoms = std::move(current_attachment_atoms);
+        }
+    }
+    return attachment_atoms;
+}
+
+bool sameMonomerUsingCore(RDKit::RWMol& atomistic_mol,
+                          const RDKit::ROMol& monomer_frag,
+                          const MonomerInfo& monomer_info)
+{
+    // The PDB residue path historically matches without stereochemistry.
+    auto attachment_atoms =
+        matchMonomerDefinition(monomer_frag, monomer_info, false);
+    if (!attachment_atoms) {
+        return false;
+    }
+    for (const auto& [number, original_idx] : *attachment_atoms) {
+        atomistic_mol.getAtomWithIdx(original_idx)
+            ->setProp<unsigned int>(MONOMER_MAP_NUM, number);
+    }
+    return true;
+}
+
 bool sameMonomer(RDKit::RWMol& atomistic_mol,
                  const std::vector<unsigned int>& atom_idxs,
-                 const std::string& db_smiles)
+                 const MonomerInfo& monomer_info)
 {
     // Occasionally SMILES that cannot be kekulized are extracted from atomistic
     // mol, so skip sanitization
     constexpr int debug = 0;
     constexpr bool sanitize = false;
 
-    // Monomer from original atomistic mol and monomer defined by database
     auto monomer_frag = ExtractMolFragment(atomistic_mol, atom_idxs, sanitize);
+
+    if (monomer_info.core_smiles && !monomer_info.core_smiles->empty() &&
+        monomer_info.rgroups && !monomer_info.rgroups->empty() &&
+        *monomer_info.rgroups != "\"\"") {
+        prepareMonomerFragmentForCoreMatch(*monomer_frag);
+        return sameMonomerUsingCore(atomistic_mol, *monomer_frag, monomer_info);
+    }
+
+    // Monomer from original atomistic mol and monomer defined by database
     std::unique_ptr<RDKit::RWMol> db_mol(
-        RDKit::SmilesToMol(db_smiles, debug, sanitize));
+        RDKit::SmilesToMol(*monomer_info.smiles, debug, sanitize));
 
     // Remove stereochemistry, atom map numbers, and neutralize the atoms
     // leaving groups are removed since they won't always be included in the
@@ -2013,7 +2332,8 @@ SeqresMatchResult
 determineSeqresMatch(const std::string& seqres_symbol, RDKit::RWMol& mol,
                      const std::vector<unsigned int>& atom_idxs,
                      const MonomerDatabase& db, bool has_pdb_codes,
-                     bool has_more_structure)
+                     bool has_more_structure,
+                     MonomerInfoCache& monomer_info_cache)
 {
     if (!has_more_structure) {
         return {SeqresMatchType::NO_MORE_STRUCTURE, "", false};
@@ -2028,7 +2348,10 @@ determineSeqresMatch(const std::string& seqres_symbol, RDKit::RWMol& mol,
 
     if (helm_info) {
         pdb_symbol = std::get<0>(*helm_info);
-        is_complete = sameMonomer(mol, atom_idxs, std::get<1>(*helm_info));
+        auto chain_type = std::get<2>(*helm_info);
+        const auto& monomer_info =
+            monomer_info_cache.get(pdb_symbol, chain_type);
+        is_complete = sameMonomer(mol, atom_idxs, monomer_info);
     }
     // Determine match type
     if (pdb_symbol == seqres_symbol && is_complete) {
@@ -2059,7 +2382,8 @@ std::string getStandaloneSmiles(RDKit::ROMol& mol,
 }
 
 boost::shared_ptr<RDKit::RWMol>
-pdbInfoAtomisticToMM(const RDKit::ROMol& input_mol, bool has_pdb_codes)
+pdbInfoAtomisticToMM(const RDKit::ROMol& input_mol, bool has_pdb_codes,
+                     MonomerInfoCache& monomer_info_cache)
 {
     // Make RWMol and remove waters
     RDKit::RWMol mol(input_mol);
@@ -2127,15 +2451,23 @@ pdbInfoAtomisticToMM(const RDKit::ROMol& input_mol, bool has_pdb_codes)
                         !residuesHaveInterResidueBond(
                             mol, atom_idxs, next_residue_iter->second);
                 }
-                size_t this_monomer = 1; // default for compiler
-                if (helm_info &&
-                    sameMonomer(mol, atom_idxs, std::get<1>(*helm_info))) {
+                std::optional<std::string> matched_symbol;
+                if (helm_info) {
+                    const auto& pdb_symbol = std::get<0>(*helm_info);
+                    const auto residue_chain_type = std::get<2>(*helm_info);
+                    if (sameMonomer(mol, atom_idxs,
+                                    monomer_info_cache.get(
+                                        pdb_symbol, residue_chain_type))) {
+                        matched_symbol = pdb_symbol;
+                    }
+                }
+                size_t this_monomer;
+                if (matched_symbol) {
                     // Standard residue in monomer DB, Verify that the fragment
                     // labeled as the residue matches what is in the monomer
                     // database
-                    this_monomer =
-                        addMonomer(*monomer_mol, std::get<0>(*helm_info),
-                                   res_num, helm_chain_id);
+                    this_monomer = addMonomer(*monomer_mol, *matched_symbol,
+                                              res_num, helm_chain_id);
                 } else {
                     auto smiles = getMonomerSmiles(mol, atom_idxs, chain_id,
                                                    key, res_num, end_of_chain);
@@ -2186,9 +2518,9 @@ pdbInfoAtomisticToMM(const RDKit::ROMol& input_mol, bool has_pdb_codes)
                 }
 
                 // Determine match type
-                auto match =
-                    determineSeqresMatch(seqres_symbol, mol, atom_idxs, db,
-                                         has_pdb_codes, has_more_structure);
+                auto match = determineSeqresMatch(
+                    seqres_symbol, mol, atom_idxs, db, has_pdb_codes,
+                    has_more_structure, monomer_info_cache);
 
                 // Process based on match type
                 switch (match.type) {
@@ -2324,12 +2656,19 @@ pdbInfoAtomisticToMM(const RDKit::ROMol& input_mol, bool has_pdb_codes)
                     helm_info ? std::get<2>(*helm_info) : ChainType::CHEM;
                 auto ligand_helm_chain_id = fmt::format(
                     "{}{}", toString(chain_type), ++chain_counts[chain_type]);
+                std::optional<std::string> matched_symbol;
+                if (helm_info) {
+                    const auto& pdb_symbol = std::get<0>(*helm_info);
+                    if (sameMonomer(
+                            mol, atom_idxs,
+                            monomer_info_cache.get(pdb_symbol, chain_type))) {
+                        matched_symbol = pdb_symbol;
+                    }
+                }
                 size_t this_monomer;
-                if (helm_info &&
-                    sameMonomer(mol, atom_idxs, std::get<1>(*helm_info))) {
-                    this_monomer =
-                        addMonomer(*monomer_mol, std::get<0>(*helm_info),
-                                   ligand_num, ligand_helm_chain_id);
+                if (matched_symbol) {
+                    this_monomer = addMonomer(*monomer_mol, *matched_symbol,
+                                              ligand_num, ligand_helm_chain_id);
                 } else {
                     // No attachment points on the SMILES
                     auto smiles = getStandaloneSmiles(mol, atom_idxs);
@@ -2365,11 +2704,58 @@ bool hasPdbResidueInfo(const RDKit::ROMol& mol)
                        });
 }
 
+void matchMonomersToDatabase(RDKit::RWMol& atomistic_mol,
+                             std::vector<MonomerMatch>& monomers,
+                             MonomerInfoCache& monomer_info_cache)
+{
+    for (auto& monomer : monomers) {
+        // Try SMILES first, then CORE_SMILES + RGROUPS.
+        auto match = findHelmSymbolWithCachedMiss(atomistic_mol, monomer,
+                                                  monomer_info_cache);
+        if (!match) {
+            continue;
+        }
+        monomer.database_id = std::move(match->id);
+        if (!match->attachment_atoms) {
+            continue;
+        }
+
+        // Use the attachment numbers from the matched core before detecting
+        // bonds between monomers.
+        // r2prime only informs the earlier grouping decision; discard this
+        // provisional second R2 along with the other inferred attachments.
+        monomer.r1 = monomer.r2 = monomer.r3 = monomer.r2prime = NO_ATTACHMENT;
+        for (const auto idx : monomer.atom_indices) {
+            auto* atom = atomistic_mol.getAtomWithIdx(idx);
+            const auto attachment = std::find_if(
+                match->attachment_atoms->begin(),
+                match->attachment_atoms->end(),
+                [idx](const auto& entry) { return entry.second == idx; });
+            if (attachment == match->attachment_atoms->end()) {
+                atom->clearProp(ATTACH_NUM);
+                continue;
+            }
+            const auto attach_num = attachment->first;
+            atom->setProp<unsigned int>(MONOMER_MAP_NUM, attach_num);
+            atom->setProp<unsigned int>(ATTACH_NUM, attach_num);
+            if (attach_num == 1) {
+                monomer.r1 = idx;
+            } else if (attach_num == 2) {
+                monomer.r2 = idx;
+            } else if (attach_num == 3) {
+                monomer.r3 = idx;
+            }
+        }
+    }
+}
+
 boost::shared_ptr<RDKit::RWMol>
-smartsBasedToMonomeric(RDKit::RWMol& atomistic_mol, bool complex_mode)
+smartsBasedToMonomeric(RDKit::RWMol& atomistic_mol, bool complex_mode,
+                       MonomerInfoCache& monomer_info_cache)
 {
     std::vector<MonomerMatch> monomers;
-    identifyMonomers(atomistic_mol, monomers, complex_mode);
+    identifyMonomers(atomistic_mol, monomers, complex_mode, monomer_info_cache);
+    matchMonomersToDatabase(atomistic_mol, monomers, monomer_info_cache);
 
     std::vector<Linkage> linkages;
     detectLinkages(atomistic_mol, monomers, linkages);
@@ -2379,8 +2765,8 @@ smartsBasedToMonomeric(RDKit::RWMol& atomistic_mol, bool complex_mode)
     orderMonomers(atomistic_mol, monomers, linkages);
 
     auto allow_smiles = complex_mode;
-    auto monomer_mol =
-        buildMonomerMol(atomistic_mol, monomers, linkages, allow_smiles);
+    auto monomer_mol = buildMonomerMol(atomistic_mol, monomers, linkages,
+                                       allow_smiles, monomer_info_cache);
     assignChains(*monomer_mol);
     CopyMolProperties(atomistic_mol, *monomer_mol);
     return monomer_mol;
@@ -2418,22 +2804,23 @@ auto make_atomistic_mol = [](auto& input_mol) {
  * together. Atom indices in the returned atomistic molecule match those in mol.
  */
 std::pair<RDKit::RWMol, std::vector<MonomerMatch>>
-identifyAndOrderMonomers(const RDKit::ROMol& mol)
+identifyAndOrderMonomers(const RDKit::ROMol& mol,
+                         MonomerInfoCache& monomer_info_cache)
 {
     // Try a full conversion to monomeric and discard the result, just to see
     // if complex_mode is required.
     bool complex_mode = false;
     try {
         auto test_atomistic_mol = make_atomistic_mol(mol);
-        static_cast<void>(
-            smartsBasedToMonomeric(test_atomistic_mol, complex_mode));
+        static_cast<void>(smartsBasedToMonomeric(
+            test_atomistic_mol, complex_mode, monomer_info_cache));
     } catch (std::runtime_error&) {
         complex_mode = true;
     }
     auto atomistic_mol = make_atomistic_mol(mol);
 
     std::vector<MonomerMatch> monomers;
-    identifyMonomers(atomistic_mol, monomers, complex_mode,
+    identifyMonomers(atomistic_mol, monomers, complex_mode, monomer_info_cache,
                      /*reject_overlapping=*/complex_mode);
 
     std::vector<Linkage> linkages;
@@ -2464,18 +2851,21 @@ boost::shared_ptr<RDKit::RWMol> toMonomeric(const RDKit::ROMol& mol,
             "monomeric representation.");
     }
 
+    MonomerInfoCache monomer_info_cache;
     auto atomistic_mol = make_atomistic_mol(mol);
 
     // First attempt to use residue information to build the monomeric molecule,
     // if the information isn't present fall back to SMARTS-based method
     if (try_residue_info) {
         if (hasPdbResidueInfo(atomistic_mol)) {
-            auto monomer_mol = pdbInfoAtomisticToMM(atomistic_mol, true);
+            auto monomer_mol =
+                pdbInfoAtomisticToMM(atomistic_mol, true, monomer_info_cache);
             assignChains(*monomer_mol);
             CopyMolProperties(mol, *monomer_mol);
             return monomer_mol;
         } else if (processSupGroups(atomistic_mol)) {
-            auto monomer_mol = pdbInfoAtomisticToMM(atomistic_mol, false);
+            auto monomer_mol =
+                pdbInfoAtomisticToMM(atomistic_mol, false, monomer_info_cache);
             assignChains(*monomer_mol);
             CopyMolProperties(mol, *monomer_mol);
             return monomer_mol;
@@ -2483,13 +2873,15 @@ boost::shared_ptr<RDKit::RWMol> toMonomeric(const RDKit::ROMol& mol,
     }
 
     try {
-        return smartsBasedToMonomeric(atomistic_mol, /*complex_mode=*/false);
+        return smartsBasedToMonomeric(atomistic_mol, /*complex_mode=*/false,
+                                      monomer_info_cache);
     } catch (std::runtime_error& e) {
         PRINT("Error: {}\n", e.what());
         PRINT("Retry with complex mode...\n");
         // Use new atomistic_mol; old one may be littered with properties.
         auto atomistic_mol2 = make_atomistic_mol(mol);
-        return smartsBasedToMonomeric(atomistic_mol2, /*complex_mode=*/true);
+        return smartsBasedToMonomeric(atomistic_mol2, /*complex_mode=*/true,
+                                      monomer_info_cache);
     }
 }
 
@@ -2554,9 +2946,10 @@ std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
         }
     }
 
-    const auto& db = MonomerDatabase::instance();
+    MonomerInfoCache monomer_info_cache;
 
-    auto [atomistic_mol, monomers] = identifyAndOrderMonomers(mol);
+    auto [atomistic_mol, monomers] =
+        identifyAndOrderMonomers(mol, monomer_info_cache);
 
     // First pass: count monomers per chain to identify single-monomer chains.
     std::map<int, int> monomers_per_chain;
@@ -2610,7 +3003,11 @@ std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
         auto fragment =
             ExtractMolFragment(atomistic_mol, monomer.atom_indices, false);
 
-        auto monomer_id = findHelmSymbol(atomistic_mol, monomer);
+        std::optional<MonomerID> monomer_id;
+        if (auto match =
+                findHelmSymbol(atomistic_mol, monomer, monomer_info_cache)) {
+            monomer_id = std::move(match->id);
+        }
 
         for (auto atom_idx : monomer.atom_indices) {
             auto* atom = mol.getAtomWithIdx(atom_idx);
@@ -2626,8 +3023,8 @@ std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
         }
 
         PRINT("monomer recognized: {}\n", monomer_id->symbol);
-        auto info =
-            db.getMonomerInfo(monomer_id->symbol, monomer_id->chain_type);
+        const auto& info =
+            monomer_info_cache.get(monomer_id->symbol, monomer_id->chain_type);
 
         // Set the residue name if found. Otherwise we'll either preserve
         // what was in the input or the UNK set by addResidueInfoToAtom().
@@ -2674,7 +3071,9 @@ std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
 
 std::vector<std::vector<unsigned int>> getMonomers(const RDKit::ROMol& mol)
 {
-    auto [atomistic_mol, monomers] = identifyAndOrderMonomers(mol);
+    MonomerInfoCache monomer_info_cache;
+    auto [atomistic_mol, monomers] =
+        identifyAndOrderMonomers(mol, monomer_info_cache);
     return getMonomerAtomIndices(monomers);
 }
 
