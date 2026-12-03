@@ -11,8 +11,11 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSignalSpy>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStyle>
+#include <QStyleOptionSpinBox>
 #include <QTabWidget>
 #include <QTest>
 #include <QToolButton>
@@ -94,6 +97,33 @@ static bool wait_for_clear_button_opacity(QToolButton* const clear_button,
             return qFuzzyCompare(cur_opacity + 1.0, opacity + 1.0);
         },
         /* timeout = */ 2000);
+}
+
+/**
+ * Hold the mouse button down on the up arrow of a spin box, then release it
+ * @return whether the spin box auto-repeated, i.e. whether it stepped more than
+ * once before the timeout
+ */
+static bool spin_box_auto_repeats(QSpinBox& spin_box)
+{
+    spin_box.resize(150, 40);
+    spin_box.show();
+    QStyleOptionSpinBox option;
+    option.initFrom(&spin_box);
+    option.buttonSymbols = spin_box.buttonSymbols();
+    option.frame = spin_box.hasFrame();
+    option.subControls = QStyle::SC_SpinBoxFrame | QStyle::SC_SpinBoxEditField |
+                         QStyle::SC_SpinBoxUp | QStyle::SC_SpinBoxDown;
+    auto up_arrow = spin_box.style()
+                        ->subControlRect(QStyle::CC_SpinBox, &option,
+                                         QStyle::SC_SpinBoxUp, &spin_box)
+                        .center();
+    QSignalSpy spy(&spin_box, &QSpinBox::valueChanged);
+    QTest::mousePress(&spin_box, Qt::LeftButton, Qt::NoModifier, up_arrow);
+    auto auto_repeated = QTest::qWaitFor([&spy]() { return spy.count() >= 3; },
+                                         /* timeout = */ 5000);
+    QTest::mouseRelease(&spin_box, Qt::LeftButton, Qt::NoModifier, up_arrow);
+    return auto_repeated;
 }
 
 BOOST_FIXTURE_TEST_SUITE(test_view_model_binder_suite, BinderFixture)
@@ -214,8 +244,7 @@ BOOST_AUTO_TEST_CASE(test_bind_blankable_spin_box)
     QLabel label;
     binder->bind(ToyField::OPTIONAL_NUMBER, &spin_box, &label);
     BOOST_TEST(spin_box.optionalValue() == std::nullopt);
-    // the spin box's minimum is used for the blank value
-    BOOST_TEST(spin_box.minimum() == -6);
+    BOOST_TEST(spin_box.minimum() == -5);
     BOOST_TEST(spin_box.maximum() == 5);
 
     spin_box.setOptionalValue(3);
@@ -230,12 +259,42 @@ BOOST_AUTO_TEST_CASE(test_bind_blankable_spin_box)
     view_model.setValue(ToyField::OPTIONAL_NUMBER, std::optional<int>());
     BOOST_TEST(spin_box.optionalValue() == std::nullopt);
 
+    view_model.update([this]() {
+        auto& state = view_model.mutableField(ToyField::OPTIONAL_NUMBER);
+        state.minimum = -3;
+        state.maximum = 4;
+    });
+    BOOST_TEST(spin_box.minimum() == -3);
+    BOOST_TEST(spin_box.maximum() == 4);
+    BOOST_TEST(spin_box.optionalValue() == std::nullopt);
+
     setFieldState(ToyField::OPTIONAL_NUMBER, false, true, "Optional");
     BOOST_TEST(!spin_box.isEnabled());
     BOOST_TEST(!spin_box.isHidden());
     BOOST_TEST(spin_box.toolTip() == "Optional");
     BOOST_TEST(!label.isEnabled());
     BOOST_TEST(label.toolTip() == "Optional");
+}
+
+/**
+ * Make sure that holding the mouse button down on a bound spin box's up arrow
+ * steps the spin box repeatedly. Each step changes the field's value, so the
+ * binder must not call setRange in response, since QSpinBox::setRange stops
+ * auto-repeat even if the range is unchanged.
+ */
+BOOST_AUTO_TEST_CASE(test_spin_box_auto_repeat)
+{
+    QSpinBox spin_box;
+    binder->bind(ToyField::NUMBER, &spin_box);
+    BOOST_TEST(spin_box_auto_repeats(spin_box));
+    BOOST_TEST(view_model.getValue<int>(ToyField::NUMBER) == spin_box.value());
+
+    BlankableSpinBox blankable_spin_box;
+    binder->bind(ToyField::OPTIONAL_NUMBER, &blankable_spin_box);
+    BOOST_TEST(spin_box_auto_repeats(blankable_spin_box));
+    BOOST_TEST(
+        view_model.getValue<std::optional<int>>(ToyField::OPTIONAL_NUMBER) ==
+        blankable_spin_box.optionalValue());
 }
 
 /**

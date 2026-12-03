@@ -151,7 +151,7 @@ template <typename TField> class ViewModelBinder
         auto applier = [spin_box, label](const FieldState& state) {
             QSignalBlocker blocker(spin_box);
             applyWidgetState(spin_box, state, label);
-            spin_box->setRange(state.minimum, state.maximum);
+            applyRange(spin_box, state);
             auto value = std::get<int>(state.value);
             if (spin_box->value() != value) {
                 spin_box->setValue(value);
@@ -174,9 +174,7 @@ template <typename TField> class ViewModelBinder
         auto applier = [spin_box, label](const FieldState& state) {
             QSignalBlocker blocker(spin_box);
             applyWidgetState(spin_box, state, label);
-            // note that BlankableSpinBox::setRange isn't virtual, so this must
-            // be called using a BlankableSpinBox pointer
-            spin_box->setRange(state.minimum, state.maximum);
+            applyRange(spin_box, state);
             auto value = std::get<std::optional<int>>(state.value);
             if (spin_box->optionalValue() != value) {
                 spin_box->setOptionalValue(value);
@@ -387,6 +385,30 @@ template <typename TField> class ViewModelBinder
         if (label != nullptr) {
             label->setEnabled(state.enabled);
             label->setToolTip(tooltip);
+        }
+    }
+
+    /**
+     * Update the range of the spin box if it differs from the field's range.
+     * QSpinBox::setRange stops any auto-repeat, even if the range is
+     * unchanged, so calling it unconditionally would stop auto-repeat
+     * whenever the user steps the spin box (since that changes the field's
+     * value, which causes the binder to reapply the field's state).
+     *
+     * @tparam TSpinBox QSpinBox or BlankableSpinBox. Note that QSpinBox's
+     * minimum and setRange methods aren't virtual, which is why we use the
+     * template here instead of simply accepting a QSpinBox argument. In order
+     * to access BlankableSpinBox::minimum and BlankableSpinBox::setRange, we
+     * need a BlankableSpinBox pointer, not a QSpinBox pointer that happens to
+     * point to a BlankableSpinBox instance (since that would call
+     * QSpinBox::minimum and QSpinBox::setRange instead).
+     */
+    template <typename TSpinBox>
+    static void applyRange(TSpinBox* const spin_box, const FieldState& state)
+    {
+        if (spin_box->minimum() != state.minimum ||
+            spin_box->maximum() != state.maximum) {
+            spin_box->setRange(state.minimum, state.maximum);
         }
     }
 
