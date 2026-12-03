@@ -181,10 +181,12 @@ const QString MONOMER_DATABASE_POPUP_STYLE{
     "    border: 1px solid " +
     POPUP_TITLE_BAR_COLOR +
     "; }"
-    "#monomer_db_match_count_lbl { font-size: 11px; font-style: italic; "
-    "    color: " +
+    "#monomer_db_match_count_lbl, #monomer_db_description_lbl { "
+    "    font-size: 11px; font-style: italic; color: " +
     INFO_TEXT_COLOR +
     "; }"
+    "#monomer_db_image_frame { background-color: white; "
+    "    border: 1px solid #dddddd; border-radius: 6px; }"
     "QTableView { selection-background-color: " +
     CHECKED_BACKGROUND_COLOR + "; selection-color: #333333; }"};
 

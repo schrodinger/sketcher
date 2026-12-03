@@ -443,6 +443,7 @@ std::string widget_rect(SketcherWidget& sketcher, const std::string& name,
         result["toolTip"] = button->toolTip();
     } else if (auto* label = qobject_cast<QLabel*>(widget)) {
         result["text"] = without_mnemonic(label->text());
+        result["hasPixmap"] = !label->pixmap().isNull();
     } else if (auto* combo_box = qobject_cast<QComboBox*>(widget)) {
         add_combo_box_state(*combo_box, result);
     } else if (auto* line_edit = qobject_cast<QLineEdit*>(widget)) {
@@ -808,7 +809,8 @@ std::string dialog_rect(SketcherWidget& sketcher, const std::string& value)
  * whitespace removed, while a value the user typed or chose is reported
  * verbatim. Every widget reports its Qt "styleSheet" so a test can verify a
  * user-visible state conveyed by styling; a button additionally reports
- * "checked" and "toolTip", a table reports "rowCount", "headers",
+ * "checked" and "toolTip", a label reports "hasPixmap" (whether it shows an
+ * image, such as a structure preview), a table reports "rowCount", "headers",
  * "selectedRow" and "currentRow", and a combo box reports "bold", "open" and
  * "items" (see add_combo_box_state()). A multi-select combo box's "text" is
  * the text it displays rather than its current item.
