@@ -61,6 +61,26 @@ async function searchText(page) {
   return (await widgetState(page, 'monomer_db_search_le')).text;
 }
 
+async function description(page) {
+  return (await widgetState(page, 'monomer_db_description_lbl')).text;
+}
+
+/** Whether the structure preview shows an image */
+async function previewHasImage(page) {
+  return (await widgetState(page, 'monomer_db_image_lbl')).hasPixmap;
+}
+
+/** Take a screenshot of the structure preview, including its frame */
+async function screenshotPreview(page, name) {
+  await screenshotRegion(page, name, await requireRect(page, 'widget:monomer_db_image_frame'));
+}
+
+/** The symbol of the table's selected row, or '' if no row is selected */
+async function selectedSymbol(page) {
+  const { selectedRow } = await monomerDatabaseTable(page);
+  return selectedRow < 0 ? '' : (await monomerDatabaseRow(page, selectedRow)).cells[0];
+}
+
 /** The Monomer Database table's names, lowercased, in display order */
 async function monomerDatabaseNames(page) {
   const { rowCount } = await monomerDatabaseTable(page);
@@ -104,8 +124,10 @@ test('SKETCH-2827: the popup opens from its button and closes with the x, Close,
     close: () => clickWidget(page, 'monomer_db_close_link'),
     button: () => clickWidget(page, 'monomer_db_btn'),
     outside: async () => {
+      // the top bar, to the right of the popup
       const view = await requireRect(page, 'widget:view');
-      await mouseClick(page, view.x + view.width / 2, view.y - 10);
+      const popup = await requireRect(page, 'widget:monomer_db_popup');
+      await mouseClick(page, popup.x + popup.width + 20, view.y - 10);
     },
   };
   for (const [name, close] of Object.entries(closers)) {
@@ -365,8 +387,12 @@ test('SKETCH-2920: the popup shrinks its table to stay inside a small canvas, in
   page,
 }) => {
   await loadDatabase(page, 'chem_monomers.json');
-  await openMonomerDatabase(page);
+  // a chosen monomer is selected when the popup reopens, so the preview shows
+  // its structure
+  await chooseFromMonomerDatabase(page, 'CHM2', { close: false });
+  await expect.poll(() => previewHasImage(page)).toBe(true);
   const full = await requireRect(page, 'widget:monomer_db_popup');
+  const fullPreview = await requireRect(page, 'widget:monomer_db_image_lbl');
   await closeMonomerDatabase(page);
 
   // Leave less room below the button than the popup needs. If the side bar
@@ -386,17 +412,25 @@ test('SKETCH-2920: the popup shrinks its table to stay inside a small canvas, in
       'monomer_db_close_btn',
       'monomer_db_search_le',
       'monomer_db_close_link',
+      'monomer_db_description_lbl',
+      'monomer_db_image_lbl',
     ]) {
       expect(contains(popup, await requireRect(page, `widget:${name}`)), name).toBe(true);
     }
+    // the preview is rendered again at its new size
+    expect(await previewHasImage(page)).toBe(true);
     return popup;
   };
   await openMonomerDatabase(page);
+  await searchMonomerDatabase(page, '');
   const fitted = await checkInside();
+  const fittedPreview = await requireRect(page, 'widget:monomer_db_image_lbl');
   if (shrinks) {
     expect(fitted.height).toBeLessThan(full.height);
+    expect(fittedPreview.height).toBeLessThanOrEqual(fullPreview.height);
   } else {
     expect(fitted.height).toBe(full.height);
+    expect(fittedPreview).toMatchObject({ width: fullPreview.width, height: fullPreview.height });
   }
   // the table still scrolls to every row
   const { rowCount } = await monomerDatabaseTable(page);
@@ -961,4 +995,177 @@ test('SKETCH-2827: with a canvas selection, browsing to an RNA row keeps the pag
     await closeMonomerDatabase(page);
     await clickWidget(page, 'amino_monomer_btn');
   }
+});
+
+test('SKETCH-2827: the description describes the filter as it changes', async ({ page }) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await openMonomerDatabase(page);
+  expect(await description(page)).toBe('Peptide or structure monomers');
+  await openMonomerDatabaseFilter(page);
+  for (const [combo, item, text] of [
+    ['monomer_type_combo', 'Terminal', 'Peptide, terminal monomers'],
+    ['natural_analog_combo', 'None', 'Peptide, terminal monomers with no natural analog'],
+    ['monomer_type_combo', 'Any', 'Peptide or structure monomers with no natural analog'],
+    ['natural_analog_combo', 'C', 'Peptide, Cys analogs'],
+  ]) {
+    await chooseFilterItem(page, combo, item);
+    await expect.poll(() => description(page), { message: `${combo} ${item}` }).toBe(text);
+  }
+  await setPolymerTypeChecked(page, 'Nucleic acid', true);
+  await expect.poll(() => description(page)).toBe('All monomers');
+  // Switching to nucleic acids forgets the peptide analog
+  await setPolymerTypeChecked(page, 'Peptide', false);
+  await setPolymerTypeChecked(page, 'Structure', false);
+  await closePolymerTypeDropdown(page);
+  await expect.poll(() => description(page)).toBe('Nucleic acid monomers');
+  await chooseFilterItem(page, 'natural_analog_combo', 'A');
+  await expect.poll(() => description(page)).toBe('Nucleic acid, A analogs');
+  await clickWidget(page, 'filter_clear_all_link');
+  await expect.poll(() => description(page)).toBe('All monomers');
+  await closeMonomerDatabaseFilter(page);
+  await closeMonomerDatabase(page);
+
+  // the nucleic acid page's default filter
+  await clickWidget(page, 'nucleic_monomer_btn');
+  await openMonomerDatabase(page);
+  expect(await description(page)).toBe('Nucleic acid or structure monomers');
+});
+
+test('SKETCH-2827: the preview shows the selected row or an unselected current row, and clears without either', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await openMonomerDatabase(page);
+  expect(await previewHasImage(page)).toBe(false);
+  await screenshotPreview(page, 'monomer-db-preview-empty.png');
+
+  // the selected row
+  await chooseFromMonomerDatabase(page, 'Aib', { close: false });
+  expect(await selectedSymbol(page)).toBe('Aib');
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  await screenshotPreview(page, 'monomer-db-preview-aib.png');
+  await closeMonomerDatabase(page);
+
+  // With a standard tool, reopening leaves no row selected or current. The
+  // search text "Aib" is kept, and moving the focus to the table makes Aib
+  // current without selecting it.
+  await clickWidget(page, 'ala_btn');
+  await openMonomerDatabase(page);
+  expect(await previewHasImage(page)).toBe(false);
+  await tabFromSearchToMonomerDatabaseTable(page);
+  const table = await monomerDatabaseTable(page);
+  expect(table.selectedRow).toBe(-1);
+  expect((await monomerDatabaseRow(page, table.currentRow)).cells[0]).toBe('Aib');
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  await screenshotPreview(page, 'monomer-db-preview-aib.png');
+
+  // searching for something else filters out the current row
+  await searchMonomerDatabase(page, 'no such monomer');
+  await expect.poll(() => previewHasImage(page)).toBe(false);
+  await screenshotPreview(page, 'monomer-db-preview-empty.png');
+  await closeMonomerDatabase(page);
+});
+
+test('SKETCH-2827: with a canvas selection, the preview follows browsing and stays after each commit', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await pasteText(page, 'PEPTIDE1{A}$$$$V2.0');
+  await selectAll(page);
+  await openMonomerDatabase(page);
+  expect(await previewHasImage(page)).toBe(false);
+  // Moving the focus to the table makes the first row current
+  await tabFromSearchToMonomerDatabaseTable(page);
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(async () => (await monomerDatabaseTable(page)).currentRow).toBe(1);
+  expect(await previewHasImage(page)).toBe(true);
+  expect(await getExportedHelm(page)).toBe('PEPTIDE1{A}$$$$V2.0');
+
+  const aib = await findMonomerDatabaseRow(page, 'Aib');
+  await clickSelector(page, `table_row:${MONOMER_DB_TABLE}:${aib}`);
+  await expect.poll(() => getExportedHelm(page)).toBe('PEPTIDE1{[Aib]}$$$$V2.0');
+  expect((await monomerDatabaseTable(page)).selectedRow).toBe(-1);
+  expect(await previewHasImage(page)).toBe(true);
+  await screenshotPreview(page, 'monomer-db-preview-aib.png');
+
+  // Enter and Space commit the current row. The rows are ac, Aib, am, Bz, ...
+  for (const [key, symbol] of [
+    ['Enter', 'am'],
+    ['Space', 'Bz'],
+  ]) {
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press(key);
+    await expect.poll(() => getExportedHelm(page)).toBe(`PEPTIDE1{[${symbol}]}$$$$V2.0`);
+    expect(await previewHasImage(page)).toBe(true);
+  }
+  await closeMonomerDatabase(page);
+});
+
+test('SKETCH-2827: replacing the database refreshes the preview of a monomer whose SMILES changed', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await chooseFromMonomerDatabase(page, 'Aib', { close: false });
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  await screenshotPreview(page, 'monomer-db-preview-aib.png');
+  await closeMonomerDatabase(page);
+
+  // Aib keeps its ID, so it stays the active database monomer
+  await loadDatabase(page, 'changed_smiles_monomers.json');
+  await openMonomerDatabase(page);
+  await expect.poll(() => selectedSymbol(page)).toBe('Aib');
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  await screenshotPreview(page, 'monomer-db-preview-aib-changed.png');
+
+  // A host page can load monomers without canonicalizing their SMILES, which
+  // is the only way to load a SMILES that can't be parsed. The preview then
+  // clears rather than keep showing the old structure.
+  const unparseable = JSON.stringify([
+    {
+      symbol: 'Aib',
+      polymer_type: 'PEPTIDE',
+      natural_analog: 'X',
+      smiles: 'C1CC',
+      name: 'Aminoisobutyric acid',
+      monomer_type: 'Backbone',
+      author: 'Test',
+    },
+  ]);
+  await page.evaluate((json) => {
+    Module.sketcher_load_custom_monomers(json, false);
+  }, unparseable);
+  await expect.poll(() => previewHasImage(page)).toBe(false);
+  expect(await isMonomerDatabaseOpen(page)).toBe(true);
+  expect(await selectedSymbol(page)).toBe('Aib');
+  await screenshotPreview(page, 'monomer-db-preview-empty.png');
+  await closeMonomerDatabase(page);
+});
+
+test('SKETCH-2827: fast keyboard browsing through the ChEMBL database stays responsive', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'chembl_monomers_no_id.json');
+  await openMonomerDatabase(page);
+  expect((await monomerDatabaseTable(page)).rowCount).toBeGreaterThan(100);
+  // Moving the focus to the table makes the first row current
+  await tabFromSearchToMonomerDatabaseTable(page);
+  await expect.poll(async () => (await monomerDatabaseTable(page)).currentRow).toBe(0);
+  const presses = 60;
+  const start = Date.now();
+  for (let i = 0; i < presses; i += 1) {
+    await page.keyboard.press('ArrowDown');
+  }
+  await expect
+    .poll(async () => (await monomerDatabaseTable(page)).currentRow, { timeout: 30_000 })
+    .toBe(presses);
+  // each row change, which activates the row's monomer and renders its
+  // structure, takes well under the 400 ms budget on average
+  expect((Date.now() - start) / presses).toBeLessThan(400);
+  const table = await monomerDatabaseTable(page);
+  expect(table.selectedRow).toBe(presses);
+  await expect.poll(() => previewHasImage(page)).toBe(true);
+  const { cells } = await monomerDatabaseRow(page, presses);
+  expect((await widgetState(page, 'monomer_db_last_used_btn')).text).toBe(cells[0]);
+  await closeMonomerDatabase(page);
 });

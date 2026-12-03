@@ -47,78 +47,121 @@
       <number>8</number>
      </property>
      <item>
-      <layout class="QHBoxLayout" name="body_layout">
-       <property name="spacing">
+      <layout class="QGridLayout" name="body_layout">
+       <property name="horizontalSpacing">
         <number>12</number>
        </property>
-       <item>
-        <layout class="QVBoxLayout" name="table_layout">
+       <property name="verticalSpacing">
+        <number>6</number>
+       </property>
+       <item row="0" column="0">
+        <layout class="QHBoxLayout" name="search_layout">
          <property name="spacing">
           <number>6</number>
          </property>
          <item>
-          <layout class="QHBoxLayout" name="search_layout">
-           <property name="spacing">
-            <number>6</number>
+          <widget class="QLineEdit" name="monomer_db_search_le">
+           <property name="placeholderText">
+            <string>Search</string>
            </property>
-           <item>
-            <widget class="QLineEdit" name="monomer_db_search_le">
-             <property name="placeholderText">
-              <string>Search</string>
-             </property>
-             <property name="clearButtonEnabled">
-              <bool>true</bool>
-             </property>
-            </widget>
-           </item>
-           <item>
-            <widget class="QToolButton" name="monomer_db_filter_btn">
-             <property name="minimumSize">
-              <size>
-               <width>28</width>
-               <height>28</height>
-              </size>
-             </property>
-             <property name="maximumSize">
-              <size>
-               <width>28</width>
-               <height>28</height>
-              </size>
-             </property>
-             <property name="toolTip">
-              <string>Filter the monomers</string>
-             </property>
-            </widget>
-           </item>
-          </layout>
-         </item>
-         <item>
-          <widget class="schrodinger::sketcher::MonomerDatabaseTableView" name="monomer_db_table">
-           <property name="sizePolicy">
-            <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
-             <horstretch>0</horstretch>
-             <verstretch>0</verstretch>
-            </sizepolicy>
-           </property>
-           <property name="minimumSize">
-            <size>
-             <width>380</width>
-             <height>0</height>
-            </size>
+           <property name="clearButtonEnabled">
+            <bool>true</bool>
            </property>
           </widget>
          </item>
          <item>
-          <widget class="QLabel" name="monomer_db_match_count_lbl">
-           <property name="alignment">
-            <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+          <widget class="QToolButton" name="monomer_db_filter_btn">
+           <property name="minimumSize">
+            <size>
+             <width>28</width>
+             <height>28</height>
+            </size>
+           </property>
+           <property name="maximumSize">
+            <size>
+             <width>28</width>
+             <height>28</height>
+            </size>
+           </property>
+           <property name="toolTip">
+            <string>Filter the monomers</string>
            </property>
           </widget>
          </item>
         </layout>
        </item>
-       <item>
-        <layout class="QVBoxLayout" name="preview_layout"/>
+       <item row="0" column="1">
+        <widget class="QLabel" name="monomer_db_description_lbl">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="alignment">
+          <set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignVCenter</set>
+         </property>
+         <property name="wordWrap">
+          <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item row="1" column="0">
+        <widget class="schrodinger::sketcher::MonomerDatabaseTableView" name="monomer_db_table">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="minimumSize">
+          <size>
+           <width>380</width>
+           <height>0</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+       <item row="1" column="1">
+        <widget class="QFrame" name="monomer_db_image_frame">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <layout class="QVBoxLayout" name="image_layout">
+          <property name="leftMargin">
+           <number>8</number>
+          </property>
+          <property name="topMargin">
+           <number>8</number>
+          </property>
+          <property name="rightMargin">
+           <number>8</number>
+          </property>
+          <property name="bottomMargin">
+           <number>8</number>
+          </property>
+          <item>
+           <widget class="schrodinger::sketcher::ScaledPictureLabel" name="monomer_db_image_lbl">
+            <property name="minimumSize">
+             <size>
+              <width>100</width>
+              <height>100</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item row="2" column="0">
+        <widget class="QLabel" name="monomer_db_match_count_lbl">
+         <property name="alignment">
+          <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+         </property>
+        </widget>
        </item>
       </layout>
      </item>
@@ -172,6 +215,11 @@
    <class>schrodinger::sketcher::MonomerDatabaseTableView</class>
    <extends>QTableView</extends>
    <header>schrodinger/sketcher/widget/monomer_database_table_view.h</header>
+  </customwidget>
+  <customwidget>
+   <class>schrodinger::sketcher::ScaledPictureLabel</class>
+   <extends>QLabel</extends>
+   <header>schrodinger/sketcher/widget/scaled_picture_label.h</header>
   </customwidget>
  </customwidgets>
  <resources/>

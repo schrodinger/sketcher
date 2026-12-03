@@ -12,6 +12,7 @@
 #include <rdkit/GraphMol/RWMol.h>
 
 #include "schrodinger/sketcher/rdkit/coord_utils.h"
+#include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/molops.h"
 #include "schrodinger/sketcher/rdkit/sgroup.h"
 #include "schrodinger/rdkit_extensions/stereochemistry.h"
@@ -294,6 +295,19 @@ void prepare_mol(RDKit::ROMol& mol)
     bool keep_existing_wedges = !coords_generated;
     rdkit_extensions::wedgeMolBonds(mol, &mol.getConformer(),
                                     keep_existing_wedges);
+}
+
+boost::shared_ptr<RDKit::RWMol>
+get_prepared_mol_from_smiles(const std::string& smiles)
+{
+    try {
+        auto mol = rdkit_extensions::to_rdkit(
+            smiles, rdkit_extensions::Format::EXTENDED_SMILES);
+        prepare_mol(*mol);
+        return mol;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 /**

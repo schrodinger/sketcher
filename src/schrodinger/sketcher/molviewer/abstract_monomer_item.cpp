@@ -15,7 +15,6 @@
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/scene_utils.h"
 #include "schrodinger/sketcher/rdkit/mol_update.h"
-#include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -63,12 +62,8 @@ static QString get_tool_tip_containing_smiles_image(
     const bool is_dark_mode)
 {
     // convert the SMILES string to an RDKit molecule
-    boost::shared_ptr<RDKit::RWMol> smiles_mol;
-    try {
-        smiles_mol = rdkit_extensions::to_rdkit(
-            smiles, rdkit_extensions::Format::EXTENDED_SMILES);
-        prepare_mol(*smiles_mol);
-    } catch (...) {
+    auto smiles_mol = get_prepared_mol_from_smiles(smiles);
+    if (smiles_mol == nullptr) {
         // if we can't parse the SMILES, then leave the tool tip empty
         return QString();
     }
