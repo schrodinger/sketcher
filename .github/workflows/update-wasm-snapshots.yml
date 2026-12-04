@@ -8,8 +8,11 @@ name: Update Wasm Snapshots
 # Trigger this from the Actions tab. Provide the run ID of a sketcher-builder
 # run that contains the wasm artifact (the numeric ID at the end of the run
 # URL). The wasm artifact is uploaded whenever the C++ build succeeds, even
-# if the wasm playwright tests fail — which is exactly when snapshots need
-# regenerating.
+# if that run's playwright tests fail, for example because screenshots no
+# longer match. That is exactly when snapshots need regenerating.
+#
+# This workflow fails if any test fails for a reason other than a screenshot
+# difference.  The failures are annotated on its run's summary page.
 
 on:
   workflow_dispatch:
@@ -51,11 +54,38 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ inputs.run-id }}
 
-      - name: Run playwright with --update-snapshots
+      - name: Install playwright
+        working-directory: test/wasm
+        run: npm install
+
+      - name: Run playwright with --update-snapshots=all
+        id: regenerate
+        working-directory: test/wasm
+        env:
+          # Start from no e2e snapshots, so that snapshots no test takes
+          # anymore are left out of the regenerated set.
+          SKETCHER_REGENERATE_SNAPSHOTS: '1'
+        # "all" rewrites every snapshot that differs at all.  The default,
+        # "changed", only rewrites snapshots that fail the comparison tolerance,
+        # so smaller appearance changes would never be recorded.  It also means
+        # that any test that still fails failed for some other reason.  The
+        # github reporter annotates those failures on the run's summary page.
+        run: npm run test -- --update-snapshots=all --reporter=list,github
+
+      - name: Report test failures
+        if: failure() && steps.regenerate.outcome == 'failure'
         run: |
-          cd test/wasm
-          npm install
-          npm run test -- --update-snapshots
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## Some tests failed for reasons other than screenshot differences
+
+          Every screenshot difference was written to the new snapshots, so the
+          failures annotated on this page are other problems, such as a failed
+          assertion, a timeout, or a screenshot that never became stable.
+
+          A test that failed may have stopped before taking all of its
+          screenshots, and the snapshots it didn't take are missing from the
+          artifact.  Repacking its snapshots would delete them from its archive.
+          EOF
 
       - name: Upload regenerated snapshots
         if: always()
