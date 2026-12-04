@@ -229,12 +229,11 @@ void MonomerToolWidget::updateMonomerSymbolPopups()
             popup->updateFromDatabase(table_natural_analogs);
             auto* modular_btn = static_cast<ModularToolButton*>(button);
             // A button whose popup would be empty behaves like a button
-            // without a popup. This also hides the popup if it's open.
+            // without a popup. This also hides the popup if it's open, and it
+            // copies the popup's possibly updated tooltip to the button. The
+            // tooltip is all that a database change can change: the button's
+            // monomer, and so its text, icon and style sheet, never changes.
             modular_btn->setPopupEnabled(!popup->isEmpty());
-            // The button copies its tooltip from the popup, and the tooltip is
-            // all that a database change can change: the button's monomer, and
-            // so its text, icon and style sheet, never changes
-            modular_btn->updateToolTip();
         }
     };
     update_popups(m_amino_acid_symbol_popups);

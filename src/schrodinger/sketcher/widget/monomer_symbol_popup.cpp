@@ -233,7 +233,10 @@ int MonomerSymbolPopup::getButtonIDToCheck()
     }
     // Note that a database monomer is never in a popup: the popups contain core
     // monomers with natural analogs, and the Monomer Database popup's table
-    // contains none of those
+    // contains none of those. The table also excludes any custom monomer that
+    // shadows one of them (i.e. has the same symbol and polymer type), so a
+    // database monomer never has the same MonomerID as a popup's monomer (see
+    // get_monomer_database_table_monomers()).
     QString symbol;
     if (m_page == MonomerToolType::AMINO_ACID) {
         symbol = model->getValueString(ModelKey::AMINO_ACID_SYMBOL);
