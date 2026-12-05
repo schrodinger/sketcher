@@ -84,6 +84,20 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
     void showPopup();
 
     /**
+     * Show the popup next to the anchor given at construction, like
+     * showPopup(), but with the given filter and an empty search, regardless of
+     * the side bar page. This replaces the filter entirely, so it also forgets
+     * any values that the previous filter remembered while they were
+     * inapplicable. The sort is kept.
+     *
+     * The side bar page is still recorded when the popup closes, so reopening
+     * the popup with showPopup() on the same page keeps this filter.
+     *
+     * Opening the popup never chooses a monomer.
+     */
+    void showPopupWithFilter(const MonomerDatabaseFilter& filter);
+
+    /**
      * Select the table row of the model's active database monomer, if there
      * is one (see the class documentation). Otherwise clear the table
      * selection, but keep the current index. This never chooses a monomer.
@@ -139,6 +153,24 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
     void hideEvent(QHideEvent* event) override;
 
   private:
+    /**
+     * @return Whether the popup can be opened, i.e. it has an anchor and isn't
+     * already open
+     */
+    bool canOpen() const;
+
+    /**
+     * Clear the search text without updating the table
+     */
+    void clearSearchText();
+
+    /**
+     * Open the popup with the current search text, filter and sort: read the
+     * mode, clear the table's current index, refilter, then position and show
+     * the popup next to the anchor
+     */
+    void openPopup();
+
     /**
      * Re-read the table's monomers from the database, then update the table
      */

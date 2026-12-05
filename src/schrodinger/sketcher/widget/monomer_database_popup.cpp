@@ -239,26 +239,50 @@ void MonomerDatabasePopup::syncSelectionToModel()
     table->viewport()->update();
 }
 
+bool MonomerDatabasePopup::canOpen() const
+{
+    // Opening the popup while it's visible shouldn't currently happen, since
+    // the popup is hidden by the time anything tries to reopen it, but we make
+    // it a no-op to be safe. Otherwise, we'd duplicate the screen connections
+    // and reset the table while the user is using it.
+    return m_anchor && !isVisible();
+}
+
+void MonomerDatabasePopup::clearSearchText()
+{
+    // The table is updated when the popup opens
+    QSignalBlocker blocker(m_ui->monomer_db_search_le);
+    m_ui->monomer_db_search_le->clear();
+}
+
 void MonomerDatabasePopup::showPopup()
 {
-    if (!m_anchor) {
-        return;
-    }
-    if (isVisible()) {
-        // This shouldn't currently happen, since the only caller hides the
-        // popup instead when it's already visible, but we make this a no-op
-        // to be safe. Otherwise, we'd duplicate the screen connections and
-        // reset the table while the user is using it.
+    if (!canOpen()) {
         return;
     }
     const auto page = m_model->getMonomerToolType();
     if (!m_page_at_close.has_value() || *m_page_at_close != page) {
-        {
-            QSignalBlocker blocker(m_ui->monomer_db_search_le);
-            m_ui->monomer_db_search_le->clear();
-        }
+        clearSearchText();
         m_filter = get_page_default_filter(page);
     }
+    openPopup();
+}
+
+void MonomerDatabasePopup::showPopupWithFilter(
+    const MonomerDatabaseFilter& filter)
+{
+    if (!canOpen()) {
+        return;
+    }
+    // This skips the page reset rule, which would otherwise overwrite the
+    // requested filter
+    clearSearchText();
+    m_filter = filter;
+    openPopup();
+}
+
+void MonomerDatabasePopup::openPopup()
+{
     m_mutation_mode = m_model->hasActiveSelection();
     m_ui->monomer_db_table->setMutationMode(m_mutation_mode);
     // Don't keep highlighting the row that was current when the popup last

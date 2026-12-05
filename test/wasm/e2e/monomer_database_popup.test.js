@@ -10,13 +10,13 @@ import {
   dialogTitle,
   expectDialog,
   getExportedHelm,
-  getRect,
   mouseClick,
   pasteText,
   place,
   requireRect,
   screenshotRegion,
   selectAll,
+  setViewportSize,
   undo,
   waitAtoms,
   widgetState,
@@ -351,20 +351,6 @@ test('SKETCH-2827: Ctrl+A in the search box selects the search text and not the 
   // The fit button is restyled whenever there is a selection
   expect((await widgetState(page, 'fit_btn')).styleSheet).toBe('');
 });
-
-/**
- * Shrink the browser viewport and wait for Qt to see the new canvas size
- */
-async function setViewportSize(page, width, height) {
-  const before = await requireRect(page, 'widget:view');
-  await page.setViewportSize({ width, height });
-  await expect
-    .poll(async () => {
-      const view = await getRect(page, 'widget:view');
-      return view !== null && (view.width !== before.width || view.height !== before.height);
-    })
-    .toBe(true);
-}
 
 function contains(outer, inner) {
   return (

@@ -48,6 +48,25 @@ void ModularToolButton::setEnumItem(int enum_int)
     }
 }
 
+void ModularToolButton::setPopupEnabled(bool enabled)
+{
+    ToolButtonWithPopup::setPopupEnabled(enabled);
+    updateToolTip();
+}
+
+void ModularToolButton::updateToolTip()
+{
+    if (m_popup_wdg == nullptr) {
+        return;
+    }
+    auto popup = dynamic_cast<ModularPopup*>(m_popup_wdg);
+    auto tool_tip = popup->getToolTip(m_enum_int);
+    if (isPopupEnabled()) {
+        tool_tip += " – press & hold to change";
+    }
+    setToolTip(tool_tip);
+}
+
 void ModularToolButton::updateButton()
 {
     if (m_popup_wdg == nullptr) {
@@ -57,7 +76,7 @@ void ModularToolButton::updateButton()
     setIcon(popup->getIcon(m_enum_int));
     auto text = popup->getText(m_enum_int);
     setText(text);
-    setToolTip(popup->getToolTip(m_enum_int));
+    updateToolTip();
 
     setStyleSheet(get_atom_element_or_monomer_style(text.size()));
 }

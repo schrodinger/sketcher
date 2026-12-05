@@ -697,3 +697,85 @@ BOOST_AUTO_TEST_CASE(TestGetCustomAndCoreMonomers)
     BOOST_TEST(monomer_db.getCustomMonomers().empty());
     BOOST_TEST(monomer_db.getCoreMonomers().size() == num_core_monomers);
 }
+
+/**
+ * @return the symbols of the given monomers, sorted
+ */
+static std::vector<std::string>
+get_sorted_symbols(const std::vector<MonomerInfo>& monomers)
+{
+    std::vector<std::string> symbols;
+    for (const auto& info : monomers) {
+        symbols.push_back(info.symbol.value_or(""));
+    }
+    std::ranges::sort(symbols);
+    return symbols;
+}
+
+/**
+ * getCoreMonomersByNaturalAnalog() only reads the core DB, so custom monomers,
+ * including overrides of core monomers with a different natural analog, never
+ * change its result
+ */
+BOOST_AUTO_TEST_CASE(TestGetCoreMonomersByNaturalAnalog)
+{
+    struct ResetMonomerDatabase {
+        ~ResetMonomerDatabase()
+        {
+            MonomerDatabase::instance().resetMonomerDefinitions();
+        }
+    } reset_db;
+
+    auto& monomer_db = MonomerDatabase::instance();
+    monomer_db.resetMonomerDefinitions();
+    const auto core_peptides =
+        monomer_db.getCoreMonomersByNaturalAnalog(ChainType::PEPTIDE);
+    const auto core_rna =
+        monomer_db.getCoreMonomersByNaturalAnalog(ChainType::RNA);
+    auto check_core_analogs = [&]() {
+        const auto peptides =
+            monomer_db.getCoreMonomersByNaturalAnalog(ChainType::PEPTIDE);
+        BOOST_TEST(peptides.size() == core_peptides.size());
+        BOOST_TEST(get_sorted_symbols(peptides.at("A")) ==
+                       (std::vector<std::string>{"dA", "meA"}),
+                   boost::test_tools::per_element());
+        BOOST_TEST(get_sorted_symbols(peptides.at("G")) ==
+                       (std::vector<std::string>{"meG"}),
+                   boost::test_tools::per_element());
+        BOOST_TEST(get_sorted_symbols(peptides.at("X")) ==
+                       (std::vector<std::string>{"ac", "am"}),
+                   boost::test_tools::per_element());
+        BOOST_TEST(peptides.at("G").front().name.value_or("") ==
+                   "Sarcosine (N-Methyl-Glycine)");
+        const auto rna =
+            monomer_db.getCoreMonomersByNaturalAnalog(ChainType::RNA);
+        BOOST_TEST(rna.size() == core_rna.size());
+        // only dR has a natural analog other than itself
+        BOOST_TEST(rna.size() == 1);
+        BOOST_TEST(get_sorted_symbols(rna.at("R")) ==
+                       (std::vector<std::string>{"dR"}),
+                   boost::test_tools::per_element());
+    };
+    check_core_analogs();
+
+    // a new analog of A and an override of meG that moves it to analog A
+    constexpr std::string_view custom_json = R"JSON([
+        {"symbol": "testA", "polymer_type": "PEPTIDE", "natural_analog": "A",
+         "smiles": "CC", "name": "Test alanine analog",
+         "monomer_type": "Backbone", "author": "test"},
+        {"symbol": "meG", "polymer_type": "PEPTIDE", "natural_analog": "A",
+         "smiles": "CN", "name": "Custom sarcosine",
+         "monomer_type": "Backbone", "author": "test"}
+    ])JSON";
+    const auto [succeeded, failed] =
+        monomer_db.loadMonomersFromJson(custom_json);
+    BOOST_REQUIRE_EQUAL(succeeded.size(), 2);
+    BOOST_REQUIRE(failed.empty());
+    check_core_analogs();
+    // the combined query does see the custom monomers
+    BOOST_TEST(get_sorted_symbols(
+                   monomer_db.getMonomersByNaturalAnalog(ChainType::PEPTIDE)
+                       .at("A")) ==
+                   (std::vector<std::string>{"dA", "meA", "meG", "testA"}),
+               boost::test_tools::per_element());
+}

@@ -22,8 +22,8 @@ ToolButtonWithPopup::ToolButtonWithPopup(QWidget* parent) : QToolButton(parent)
     m_popup_timer->setInterval(m_popup_delay);
     connect(m_popup_timer, &QTimer::timeout, this,
             &ToolButtonWithPopup::showPopup);
-    connect(this, &ToolButtonWithPopup::pressed, m_popup_timer,
-            static_cast<void (QTimer::*)()>(&QTimer::start));
+    connect(this, &ToolButtonWithPopup::pressed, this,
+            &ToolButtonWithPopup::startPopupTimer);
     connect(this, &ToolButtonWithPopup::released, m_popup_timer, &QTimer::stop);
     connect(this, &ToolButtonWithPopup::pressed, this,
             &ToolButtonWithPopup::onPressed);
@@ -37,8 +37,9 @@ void ToolButtonWithPopup::paintEvent(QPaintEvent* event)
     QStyleOptionToolButton opt;
     initStyleOption(&opt);
     bool hovered = opt.state & QStyle::State_MouseOver;
-    if (m_show_popup_indicator ||
-        (m_show_popup_indicator_on_hover && hovered && isEnabled())) {
+    if (m_popup_enabled &&
+        (m_show_popup_indicator ||
+         (m_show_popup_indicator_on_hover && hovered && isEnabled()))) {
         opt.features |= QStyleOptionToolButton::HasMenu;
     }
     p.drawComplexControl(QStyle::CC_ToolButton, opt);
@@ -55,15 +56,6 @@ void ToolButtonWithPopup::setPopupWidget(QWidget* popup_wdg)
     updateStyle();
 }
 
-void ToolButtonWithPopup::clearPopupWidget()
-{
-    m_popup_timer->stop();
-    delete m_popup_wdg;
-    m_popup_wdg = nullptr;
-    showPopupIndicatorOnHover(false);
-    updateStyle();
-}
-
 QWidget* ToolButtonWithPopup::getPopupWidget() const
 {
     return m_popup_wdg;
@@ -74,6 +66,34 @@ void ToolButtonWithPopup::setPopupDelay(float popup_delay)
     if (m_popup_delay != popup_delay) {
         m_popup_delay = popup_delay;
         m_popup_timer->setInterval(m_popup_delay);
+    }
+}
+
+void ToolButtonWithPopup::setPopupEnabled(bool enabled)
+{
+    if (m_popup_enabled == enabled) {
+        return;
+    }
+    m_popup_enabled = enabled;
+    if (!enabled) {
+        m_popup_timer->stop();
+        if (m_popup_wdg != nullptr) {
+            m_popup_wdg->hide();
+        }
+    }
+    updateStyle();
+    update();
+}
+
+bool ToolButtonWithPopup::isPopupEnabled() const
+{
+    return m_popup_enabled;
+}
+
+void ToolButtonWithPopup::startPopupTimer()
+{
+    if (m_popup_enabled && m_popup_wdg != nullptr) {
+        m_popup_timer->start();
     }
 }
 
@@ -95,7 +115,7 @@ void ToolButtonWithPopup::showPopupIndicatorOnHover(bool show)
 
 void ToolButtonWithPopup::showPopup()
 {
-    if (m_popup_wdg == nullptr) {
+    if (m_popup_wdg == nullptr || !m_popup_enabled) {
         return;
     }
 
@@ -117,7 +137,8 @@ void ToolButtonWithPopup::setStyleSheet(QString text)
 void ToolButtonWithPopup::updateStyle()
 {
     QString style;
-    if (m_show_popup_indicator || m_show_popup_indicator_on_hover) {
+    if (m_popup_enabled &&
+        (m_show_popup_indicator || m_show_popup_indicator_on_hover)) {
         style.append(TOOL_BUTTON_CORNER_ARROW_STYLE);
     }
     style.append(m_custom_style_sheet);
@@ -131,7 +152,7 @@ void ToolButtonWithPopup::onPressed()
 
 void ToolButtonWithPopup::onClicked(bool checked)
 {
-    if (m_was_checked_on_press && m_popup_wdg != nullptr &&
+    if (m_was_checked_on_press && m_popup_enabled && m_popup_wdg != nullptr &&
         !m_popup_wdg->isVisibleTo(this)) {
         // If the button was checked when the user clicked it, show popup
         showPopup();
