@@ -486,6 +486,7 @@ if(ENABLE_TESTING)
       test_set_atom_widget
       test_sketcher_top_bar
       test_sketcher_widget
+      test_sketcher_widget_monomeric
       test_stereo_bond_popup)
 
   foreach(TEST_SOURCE ${TEST_SOURCE_LIST})

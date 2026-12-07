@@ -166,6 +166,18 @@ const qreal MAX_SMARTS_LABEL_LENGTH = 1.2 * BOND_LENGTH * VIEW_SCALE;
 // leave between the end of the bond and the start of the atom label
 const qreal ATOM_LABEL_MARGIN = 4.0;
 
+// The width of the highlighting margin around the smaller components of an atom
+// label, i.e. everything other than the main label and the H label (e.g. H
+// counts, charges, isotopes, and stereo labels). This is smaller than
+// ATOM_LABEL_MARGIN so that the highlighting (and therefore the clickable
+// region) of these small labels doesn't cover too much of the neighboring
+// bonds. Note that this value must be at least
+//     ATOM_LABEL_HIGHLIGHTING_CORNER_RADIUS * (1 - 1/sqrt(2))
+// (which is ~2.34 when ATOM_LABEL_HIGHLIGHTING_CORNER_RADIUS is 8.0).
+// Otherwise, the rounded corners of the highlighting can clip the corner of a
+// label.
+const qreal ATOM_MINOR_LABEL_MARGIN = 2.5;
+
 // By how many pixels should we shorten each end of the inner line of a double
 // or aromatic bond (e.g. the line that's drawn on the inside of the ring)
 const qreal DOUBLE_BOND_INNER_LINE_SHORTENING = 6.0;

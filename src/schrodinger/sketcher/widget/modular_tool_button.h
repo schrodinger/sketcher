@@ -38,17 +38,8 @@ class SKETCHER_API ModularToolButton : public ToolButtonWithPopup
     void setEnumItem(int enum_int);
 
     /**
-     * Update the button's tooltip to match the corresponding button in the
-     * popup, e.g. after that button's tooltip changed. The tooltip mentions
-     * the popup only while the popup is enabled. This doesn't change the
-     * button's text, icon or style sheet, and it doesn't click the button,
-     * emit any signals or change the enum item.
-     */
-    void updateToolTip();
-
-    /**
-     * Overridden ToolButtonWithPopup method: the tooltip only mentions the
-     * popup while the popup is enabled (see updateToolTip())
+     * Overridden ToolButtonWithPopup method that also updates the tooltip,
+     * since the tooltip only mentions the popup if the popup is enabled.
      */
     void setPopupEnabled(bool enabled) override;
 
@@ -61,6 +52,15 @@ class SKETCHER_API ModularToolButton : public ToolButtonWithPopup
      * corresponding button in the popup
      */
     void updateButton();
+
+    /**
+     * Update the button's tooltip to match the corresponding button in the
+     * popup, e.g. after that button's tooltip changed. The tooltip mentions
+     * the popup only while the popup is enabled. This doesn't change the
+     * button's text, icon or style sheet, and it doesn't click the button,
+     * emit any signals or change the enum item.
+     */
+    void updateToolTip();
 
     int m_enum_int = -1;
 
