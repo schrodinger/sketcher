@@ -6,12 +6,16 @@ import {
   clickWidget,
   closeDialog,
   dialogTitle,
+  dismissPopup,
   expectDialog,
   getRect,
+  holdPopup,
   hoverAtom,
   isWidgetVisible,
+  mouseClick,
   mouseDrag,
   openSketcher,
+  popupButtons,
   replaceEditor,
   requireRect,
   scene,
@@ -336,4 +340,69 @@ export async function closePolymerTypeDropdown(page) {
   if (!(await widgetState(page, 'polymer_type_combo')).open) return;
   await page.keyboard.press('Escape');
   await expect.poll(async () => (await widgetState(page, 'polymer_type_combo')).open).toBe(false);
+}
+
+/** The objectName of a long-press palette's Monomer Database entry */
+export const PALETTE_MONOMER_DB_ENTRY = 'analog_monomer_db_btn';
+
+/**
+ * Return the objectNames of the buttons in a side bar button's long-press
+ * palette, in rows from top to bottom, then dismiss the palette
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} button - the objectName of the side bar button
+ */
+export async function paletteNames(page, button) {
+  const names = (await popupButtons(page, button)).map((item) => item.name);
+  await dismissPopup(page);
+  return names;
+}
+
+/**
+ * Whether pressing and holding a side bar button opens a long-press palette.
+ * Any palette that opens is dismissed.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} button - the objectName of the side bar button
+ */
+export async function hasPalette(page, button) {
+  await holdPopup(page, button);
+  let open;
+  try {
+    // holdPopup() waits well past the press-and-hold delay
+    open = ((await scene(page)).popup.buttons?.length ?? 0) > 0;
+  } finally {
+    await page.mouse.up();
+  }
+  if (open) await dismissPopup(page);
+  return open;
+}
+
+/**
+ * Press and hold a side bar button to open its long-press palette, then click
+ * the palette's Monomer Database entry, which opens the Monomer Database popup
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} button - the objectName of the side bar button
+ */
+export async function openMonomerDatabaseFromPalette(page, button) {
+  await holdPopup(page, button);
+  try {
+    let entry;
+    await expect
+      .poll(
+        async () => {
+          entry = (await scene(page)).popup.buttons?.find(
+            (item) => item.name === PALETTE_MONOMER_DB_ENTRY,
+          );
+          return entry !== undefined;
+        },
+        { message: `${button}'s palette has a Monomer Database entry` },
+      )
+      .toBe(true);
+    await mouseClick(page, entry.x + entry.width / 2, entry.y + entry.height / 2);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect.poll(() => isMonomerDatabaseOpen(page)).toBe(true);
 }

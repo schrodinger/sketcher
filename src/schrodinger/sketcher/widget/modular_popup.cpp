@@ -67,8 +67,7 @@ QString ModularPopup::getText(int enum_int) const
 QString ModularPopup::getToolTip(int enum_int) const
 {
     auto button = m_group->button(enum_int);
-    return button == nullptr ? QString()
-                             : button->toolTip() + " – press & hold to change";
+    return button == nullptr ? QString() : button->toolTip();
 }
 
 std::vector<ButtonPacket> ModularPopup::getButtonPackets() const

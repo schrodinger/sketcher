@@ -1301,17 +1301,34 @@ void MonomerDatabase::onDatabaseChanged()
     m_database_changed();
 }
 
-[[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
-MonomerDatabase::getMonomersByNaturalAnalog(ChainType polymer_type) const
+/**
+ * @return the given monomers grouped by their natural analog, in their
+ * original order. Monomers without a natural analog are skipped.
+ */
+static std::unordered_map<std::string, std::vector<MonomerInfo>>
+group_by_natural_analog(std::vector<MonomerInfo> monomers)
 {
     std::unordered_map<std::string, std::vector<MonomerInfo>> result;
-    for (auto& monomer : getMonomers({m_core_monomers_db, m_custom_monomers_db},
-                                     polymer_type, true)) {
+    for (auto& monomer : monomers) {
         if (monomer.natural_analog) {
             result[*monomer.natural_analog].push_back(std::move(monomer));
         }
     }
     return result;
+}
+
+[[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
+MonomerDatabase::getMonomersByNaturalAnalog(ChainType polymer_type) const
+{
+    return group_by_natural_analog(getMonomers(
+        {m_core_monomers_db, m_custom_monomers_db}, polymer_type, true));
+}
+
+std::unordered_map<std::string, std::vector<MonomerInfo>>
+MonomerDatabase::getCoreMonomersByNaturalAnalog(ChainType polymer_type) const
+{
+    return group_by_natural_analog(
+        getMonomers({m_core_monomers_db}, polymer_type, true));
 }
 
 std::vector<MonomerInfo>

@@ -208,6 +208,12 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
     [[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
     getMonomersByNaturalAnalog(ChainType polymer_type) const;
 
+    // Like getMonomersByNaturalAnalog(), but only reads the core DB, so the
+    // result doesn't depend on any custom DB, including custom monomers that
+    // override core monomers.
+    [[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
+    getCoreMonomersByNaturalAnalog(ChainType polymer_type) const;
+
     // Returns all monomers of the given polymer type, including monomers
     // without a natural analog.
     [[nodiscard]] std::vector<MonomerInfo>
