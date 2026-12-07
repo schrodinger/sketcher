@@ -5,7 +5,8 @@ import { archiveRoot, e2eDir, snapshotRoot, tarPath } from './extract_snapshot_a
 
 // These make an archive depend only on the names and contents of its
 // snapshots, so repacking unchanged snapshots on any machine reproduces the
-// committed archive byte for byte.  They need GNU tar.
+// committed archive byte for byte.  They need GNU tar, and tar's -z needs GNU
+// gzip, since other gzip implementations compress the same data differently.
 const DETERMINISTIC_TAR_OPTIONS = [
   '--format=gnu',
   '--sort=name',
@@ -19,22 +20,39 @@ const DETERMINISTIC_TAR_OPTIONS = [
   '--mode=u=rwX,go=rX,ug-s',
 ];
 
-function isGnuTar(command) {
+/**
+ * Whether `command --version`, run with `env`, succeeds and its output matches
+ * `pattern`.
+ */
+function versionMatches(command, pattern, env = process.env) {
   try {
-    return execFileSync(command, ['--version'], { encoding: 'utf8' }).includes('GNU tar');
+    return pattern.test(execFileSync(command, ['--version'], { encoding: 'utf8', env }));
   } catch {
     return false;
   }
 }
 
+function isGnuTar(command) {
+  return versionMatches(command, /GNU tar/);
+}
+
+function missingGnuToolError(tool, installHints) {
+  const installHint =
+    installHints[process.platform] ?? `Install GNU ${tool} with your package manager.`;
+  return new Error(`Archiving snapshots needs GNU ${tool}.  ${installHint}`);
+}
+
 /**
- * Find GNU tar and the environment to run it in.  On Windows, PowerShell and
- * cmd find Windows' own tar.exe, which is bsdtar and has no --sort, so fall
- * back to the GNU tar that comes with Git for Windows.  That tar runs gzip, so
- * Git's usr/bin goes on the PATH too.
+ * Find GNU tar and the environment to run it in.  macOS's tar is bsdtar, which
+ * has no --sort, but Homebrew's gnu-tar package installs GNU tar as gtar.  On
+ * Windows, PowerShell and cmd find Windows' own tar.exe, which is also bsdtar,
+ * so fall back to the GNU tar that comes with Git for Windows.  That tar runs
+ * gzip, so Git's usr/bin goes on the PATH too.
  */
 function findGnuTar() {
-  if (isGnuTar('tar')) return { command: 'tar', env: process.env };
+  for (const command of ['tar', 'gtar']) {
+    if (isGnuTar(command)) return { command, env: process.env };
+  }
   if (process.platform === 'win32') {
     // git --exec-path is <Git>/<mingw64 or ucrt64>/libexec/git-core
     const gitExecPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
@@ -50,9 +68,25 @@ function findGnuTar() {
       return { command, env };
     }
   }
-  throw new Error(
-    'Archiving snapshots needs GNU tar.  On Windows, install Git for Windows or run this from Git Bash.',
-  );
+  throw missingGnuToolError('tar', {
+    darwin: 'Install it with "brew install gnu-tar".',
+    win32: 'Install Git for Windows or run this from Git Bash.',
+  });
+}
+
+/**
+ * Make sure that tar's -z, run with `env`, will find GNU gzip, whose version
+ * output has a Free Software Foundation copyright line.  macOS's own gzip
+ * isn't GNU gzip, and Homebrew's gzip only takes precedence over it when
+ * Homebrew's bin directory comes before /usr/bin on the PATH.
+ */
+function checkGnuGzip(env) {
+  if (versionMatches('gzip', /Free Software Foundation/, env)) return;
+  throw missingGnuToolError('gzip', {
+    darwin:
+      'Install it with "brew install gzip", and make sure that Homebrew\'s bin directory comes before /usr/bin on the PATH.',
+    win32: 'Install Git for Windows or run this from Git Bash.',
+  });
 }
 
 if (!existsSync(snapshotRoot)) {
@@ -77,6 +111,7 @@ for (const entry of readdirSync(snapshotRoot, { withFileTypes: true })) {
 snapshots.sort();
 
 const tar = findGnuTar();
+checkGnuGzip(tar.env);
 mkdirSync(archiveRoot, { recursive: true });
 for (const name of snapshots) {
   // A separate deterministic archive per test keeps PR changes localized.
