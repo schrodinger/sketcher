@@ -268,18 +268,30 @@ void AtomItem::updateHighlightingPaths()
         }
         return;
     }
-    // there are additional components to the label, so we use a rounded
-    // rectangle large enough to cover everything
+    // There are additional components to the label, so we use a rounded
+    // rectangle large enough to cover everything. The main label and the H
+    // label use the full-size font, so they get the full margin. All other
+    // components use smaller fonts, so they get a smaller margin.
+    auto add_margin = [](const QRectF& rect, const qreal margin) {
+        return rect.adjusted(-margin, -margin, margin, margin);
+    };
     QRectF label_rect;
     if (!m_label_is_visible) {
         // Offset labels must not exclude the atom's default highlighting area.
+        // That area isn't text, so it doesn't need a margin, and adding one
+        // would cover more of the neighboring bonds (SKETCH-2931).
         label_rect = m_predictive_highlighting_path.boundingRect();
     }
-    for (const auto& rect : rects) {
-        label_rect |= rect;
+    for (auto rect_member : getLabelRectMembers()) {
+        const auto& rect = this->*rect_member;
+        if (!rect.isValid()) {
+            continue;
+        }
+        const bool is_major = rect_member == &AtomItem::m_main_label_rect ||
+                              rect_member == &AtomItem::m_H_label_rect;
+        label_rect |= add_margin(rect, is_major ? ATOM_LABEL_MARGIN
+                                                : ATOM_MINOR_LABEL_MARGIN);
     }
-    label_rect.adjust(-ATOM_LABEL_MARGIN, -ATOM_LABEL_MARGIN, ATOM_LABEL_MARGIN,
-                      ATOM_LABEL_MARGIN);
     // use the default rectangle rounding unless that's too big for this
     // rectangle, in which case use the largest rounding that can fit
     const auto corner_radius =
