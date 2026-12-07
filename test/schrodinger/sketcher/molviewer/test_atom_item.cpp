@@ -500,20 +500,25 @@ BOOST_AUTO_TEST_CASE(test_compound_label_highlighting_has_straight_sides)
                 scene->m_fonts.setSize(font_size);
                 item->updateCachedData();
                 check_highlighting_path_type(*item, false);
+                // the main label and the H label get a full-sized margin, all
+                // other label components get a smaller margin
                 QRectF label_bounds;
                 for (const auto& rect : item->getSubrects()) {
-                    label_bounds |= rect;
+                    const auto margin = rect == item->m_main_label_rect ||
+                                                rect == item->m_H_label_rect
+                                            ? ATOM_LABEL_MARGIN
+                                            : ATOM_MINOR_LABEL_MARGIN;
+                    label_bounds |=
+                        rect.adjusted(-margin, -margin, margin, margin);
                 }
                 for (const auto& [path, padding] :
                      {std::make_pair(item->selectionHighlightingPath(), 1.0),
                       std::make_pair(item->predictiveHighlightingPath(),
                                      0.0)}) {
                     const auto bounds = path.boundingRect();
-                    BOOST_CHECK(bounds == label_bounds.adjusted(
-                                              -ATOM_LABEL_MARGIN - padding,
-                                              -ATOM_LABEL_MARGIN - padding,
-                                              ATOM_LABEL_MARGIN + padding,
-                                              ATOM_LABEL_MARGIN + padding));
+                    BOOST_CHECK(bounds ==
+                                label_bounds.adjusted(-padding, -padding,
+                                                      padding, padding));
                     BOOST_CHECK(path.contains(
                         QPointF(bounds.center().x(), bounds.top() + 0.1)));
                     BOOST_CHECK(path.contains(
