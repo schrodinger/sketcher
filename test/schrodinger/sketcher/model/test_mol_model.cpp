@@ -2834,6 +2834,62 @@ BOOST_AUTO_TEST_CASE(test_adding_fragments)
 }
 
 /**
+ * Make sure a ring fragment recognizes both endpoints of a slightly distorted
+ * bond when fusing with an existing ring system.
+ */
+BOOST_AUTO_TEST_CASE(test_ring_fragment_fuses_to_distorted_bond)
+{
+    const std::string core_mol = R"(
+     RDKit          2D
+
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 7 7 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 1.582644 -2.214454 0.000000 0
+M  V30 2 C 0.157675 -2.677444 0.000000 0
+M  V30 3 C -0.955771 -1.674881 0.000000 0
+M  V30 4 C -0.682318 -0.221695 0.000000 0
+M  V30 5 N 0.780720 0.253665 0.000000 0
+M  V30 6 C 1.894167 -0.748899 0.000000 0
+M  V30 7 C -0.644249 -0.209326 0.000000 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 1 2
+M  V30 2 1 2 3
+M  V30 3 1 3 4
+M  V30 4 1 5 6
+M  V30 5 1 6 1
+M  V30 6 1 5 4
+M  V30 7 1 7 5
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+$$$$
+)";
+
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    import_mol_text(&model, core_mol);
+    auto* mol = model.getMol();
+    BOOST_REQUIRE(mol->getNumAtoms() == 7);
+
+    auto frag = rdkit_extensions::to_rdkit(BENZENE_FRAG_SMILES);
+    prepare_mol(*frag);
+    auto* core_bond = mol->getBondWithIdx(5); // bond between atoms 4 and 5
+    auto [frag_conf, core_atom] = align_fragment_with_bond(*frag, core_bond);
+    frag->getConformer() = frag_conf;
+    model.addFragment(*frag, core_atom);
+
+    // Both endpoints of the clicked bond are shared with the new ring. Atom 7
+    // is a nearby substituent and must not be mistaken for atom 4.
+    BOOST_TEST(mol->getNumAtoms() == 11);
+    BOOST_TEST(mol->getNumBonds() == 12);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(3)) == 3);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(6)) == 1);
+}
+
+/**
  * Make sure that getMolForExport returns the expected molecule and properly
  * strips all internal properties and bookmarks.
  */
