@@ -12,9 +12,11 @@ import {
   expectCursor,
   expectDialog,
   getExportedHelm,
+  getRect,
   mouseClick,
   mouseDrag,
   pasteText,
+  pixelColor,
   place,
   point,
   redo,
@@ -116,6 +118,104 @@ test.describe('Custom menu — SKETCH-2884 / SKETCH-2886', () => {
     await screenshotRegion(page, 'custom-base-menu.png', (await scene(page)).popup);
     await page.keyboard.press('Escape');
   });
+});
+
+test.describe('Background haze — SKETCH-2919', () => {
+  const HAZE = 'state:modal_dialog_haze';
+
+  /** The color of a pixel once black at 25% opacity is drawn over it */
+  function hazed(color) {
+    return color.map((value) => Math.round((value * 191) / 255));
+  }
+
+  /** Wait until the page shows a color within rounding of the expected one */
+  async function expectColor(page, pos, expected) {
+    await expect
+      .poll(async () => {
+        const color = await pixelColor(page, pos);
+        return Math.max(...color.map((value, i) => Math.abs(value - expected[i])));
+      })
+      .toBeLessThanOrEqual(2);
+  }
+
+  function contains(rect, pos) {
+    return (
+      pos.x >= rect.x &&
+      pos.x < rect.x + rect.width &&
+      pos.y >= rect.y &&
+      pos.y < rect.y + rect.height
+    );
+  }
+
+  for (const { action, setup, open, button } of [
+    {
+      action: 'Sketch Residue...',
+      setup: async () => {},
+      open: (page) => openCustom(page),
+      button: 'Cancel',
+    },
+    {
+      action: 'Edit Structure...',
+      setup: (page) => pasteText(page, 'PEPTIDE1{A.G}$$$$V2.0'),
+      open: async (page) => {
+        await contextMenuAction(page, 'atom:0', 'Edit Structure...');
+        await expectDialog(page, 'Edit Selected Peptide Residue');
+      },
+      button: 'OK',
+    },
+  ]) {
+    test(`${action} hazes the main Sketcher until ${button} closes the dialog`, async ({
+      page,
+    }) => {
+      await setup(page);
+      await expect.poll(() => dialogTitle(page)).toBe(null);
+      expect(await getRect(page, HAZE)).toBeNull();
+      // Record the unhazed colors of the main View's corners, which are blank
+      const view = await requireRect(page, 'widget:view');
+      const inset = 8;
+      const corners = [];
+      for (const x of [view.x + inset, view.x + view.width - inset]) {
+        for (const y of [view.y + inset, view.y + view.height - inset]) {
+          corners.push({ pos: { x, y }, color: await pixelColor(page, { x, y }) });
+        }
+      }
+
+      await open(page);
+      // The haze covers the entire Sketcher, which fills the page
+      const viewport = page.viewportSize();
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...viewport, visible: true });
+
+      // The haze follows the Sketcher when the canvas is resized
+      const smaller = { width: viewport.width - 100, height: viewport.height - 60 };
+      await page.setViewportSize(smaller);
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...smaller, visible: true });
+      await page.setViewportSize(viewport);
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...viewport, visible: true });
+
+      // The haze darkens the main View outside of the dialog...
+      const dialog = await requireRect(page, 'dialog:title');
+      const outside = corners.find(({ pos }) => !contains(dialog, pos));
+      expect(outside).toBeDefined();
+      await expectColor(page, outside.pos, hazed(outside.color));
+      // ...but the dialog is drawn on top of the haze, so its own blank View
+      // isn't darkened. While the dialog is open, "widget:view" is its View.
+      const dialogView = await requireRect(page, 'widget:view');
+      const insideDialog = { x: dialogView.x + inset, y: dialogView.y + inset };
+      expect(contains(dialog, insideDialog)).toBe(true);
+      await expectColor(page, insideDialog, outside.color);
+
+      await closeDialog(page, button);
+      await expect.poll(() => dialogTitle(page)).toBe(null);
+      await expect.poll(() => getRect(page, HAZE)).toBeNull();
+      await expectColor(page, outside.pos, outside.color);
+    });
+  }
 });
 
 test.describe('Custom structure creation', () => {

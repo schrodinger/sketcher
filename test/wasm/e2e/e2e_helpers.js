@@ -871,6 +871,31 @@ export async function screenshotView(page, name) {
   await screenshotRegion(page, name, await requireRect(page, 'widget:view'));
 }
 
+/**
+ * Return the [red, green, blue] color that the page shows at a position. The
+ * screenshot is decoded by the browser, since the tests have no PNG decoder.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {{x: number, y: number}} pos - a position in CSS pixels
+ */
+export async function pixelColor(page, pos) {
+  const png = await page.screenshot({
+    clip: { x: Math.round(pos.x), y: Math.round(pos.y), width: 1, height: 1 },
+    scale: 'css',
+  });
+  return page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  }, png.toString('base64'));
+}
+
 export async function expectCursor(page, name) {
   const pos = await canvasPoint(page);
   await page.mouse.move(pos.x, pos.y);

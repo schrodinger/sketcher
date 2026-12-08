@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE Test_Sketcher
 
+#include <cstdlib>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -7,9 +8,13 @@
 
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QColor>
 #include <QDialogButtonBox>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLayout>
+#include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QTextEdit>
 #include <QToolButton>
@@ -20,6 +25,7 @@
 #include "schrodinger/sketcher/dialog/custom_monomer_dialog.h"
 #include "schrodinger/sketcher/dialog/message_box_dialog.h"
 #include "schrodinger/sketcher/sketcher_widget.h"
+#include "schrodinger/sketcher/widget/custom_monomer_button.h"
 #include "schrodinger/sketcher/widget/sketcher_side_bar.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 
@@ -113,6 +119,81 @@ static void check_footer_placement(CustomMonomerDialog& dialog)
                      [&rejected]() { rejected = true; });
     button_box->button(QDialogButtonBox::Cancel)->click();
     BOOST_TEST(rejected);
+}
+
+/**
+ * @return the modal dialog haze covering the specified widget, or nullptr if
+ * there is none
+ */
+static QWidget* get_haze(const QWidget& widget)
+{
+    return widget.findChild<QWidget*>("modal_dialog_haze",
+                                      Qt::FindDirectChildrenOnly);
+}
+
+/**
+ * The Sketcher that opens the dialog, either directly or via one of its
+ * descendants, is covered by a haze only while the dialog is visible, and the
+ * haze is destroyed along with the dialog.
+ */
+BOOST_DATA_TEST_CASE(custom_monomer_dialog_hazes_blocked_sketcher,
+                     bdata::make({false, true}), parent_is_descendant)
+{
+    SketcherWidget sketcher;
+    sketcher.resize(800, 600);
+    sketcher.show();
+    QWidget* parent = &sketcher;
+    if (parent_is_descendant) {
+        parent = sketcher.findChild<CustomMonomerButton*>();
+        BOOST_REQUIRE(parent != nullptr);
+    }
+    auto* dialog = new CustomMonomerDialog(ChainType::PEPTIDE, false, parent);
+    QPointer<QWidget> haze = get_haze(sketcher);
+    BOOST_REQUIRE(haze != nullptr);
+    BOOST_TEST(!haze->isVisible());
+    // only the blocked Sketcher is hazed, not the dialog's own Sketcher
+    BOOST_TEST(get_haze(*dialog->findChild<SketcherWidget*>()) == nullptr);
+
+    for (int i = 0; i < 2; ++i) {
+        const auto unhazed_image = sketcher.grab().toImage();
+        dialog->show();
+        QCoreApplication::processEvents();
+        BOOST_TEST(haze->isVisible());
+        BOOST_TEST((haze->geometry() == sketcher.rect()));
+        // the haze is on top of all of the Sketcher's other child widgets
+        BOOST_TEST(sketcher.childAt(sketcher.rect().center()) == haze.data());
+
+        // the haze darkens the Sketcher as black at 25% opacity
+        const auto hazed_image = sketcher.grab().toImage();
+        BOOST_REQUIRE((hazed_image.size() == unhazed_image.size()));
+        for (const QPoint& pos :
+             {QPoint(5, 5), sketcher.rect().center(),
+              QPoint(sketcher.width() - 5, sketcher.height() - 5)}) {
+            const auto unhazed = unhazed_image.pixelColor(pos);
+            const auto hazed = hazed_image.pixelColor(pos);
+            for (auto [unhazed_value, hazed_value] :
+                 {std::pair{unhazed.red(), hazed.red()},
+                  std::pair{unhazed.green(), hazed.green()},
+                  std::pair{unhazed.blue(), hazed.blue()}}) {
+                BOOST_TEST(std::abs(hazed_value - unhazed_value * 191 / 255) <=
+                           2);
+            }
+        }
+
+        // the haze follows the Sketcher's size
+        sketcher.resize(sketcher.size() + QSize(50, 30));
+        QCoreApplication::processEvents();
+        BOOST_TEST((haze->geometry() == sketcher.rect()));
+
+        dialog->hide();
+        QCoreApplication::processEvents();
+        BOOST_TEST(!haze->isVisible());
+    }
+
+    dialog->show();
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    BOOST_TEST(haze.isNull());
 }
 
 BOOST_AUTO_TEST_CASE(custom_monomer_dialog_footer_follows_available_height)
