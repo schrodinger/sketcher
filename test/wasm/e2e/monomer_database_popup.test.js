@@ -427,7 +427,7 @@ test('SKETCH-2920: the popup shrinks its table to stay inside a small canvas, in
   const fittedPreview = await requireRect(page, 'widget:monomer_db_image_lbl');
   if (shrinks) {
     expect(fitted.height).toBeLessThan(full.height);
-    expect(fittedPreview.height).toBeLessThanOrEqual(fullPreview.height);
+    expect(fittedPreview.height).toBeLessThan(fullPreview.height);
   } else {
     expect(fitted.height).toBe(full.height);
     expect(fittedPreview).toMatchObject({ width: fullPreview.width, height: fullPreview.height });
