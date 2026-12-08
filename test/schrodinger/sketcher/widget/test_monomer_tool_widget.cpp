@@ -365,9 +365,11 @@ BOOST_AUTO_TEST_CASE(refresh_monomer_popups)
 
     load_custom_monomers(POPUP_TEST_MONOMERS_JSON, NUM_POPUP_TEST_MONOMERS);
     check_popups_unchanged();
-    // the overridden meG isn't in the Monomer Database popup's table, so it
-    // doesn't give Ala a Monomer Database entry, but testAA does. testNA gives
-    // the adenine button a popup with its standard monomer and the entry.
+    // Ala gets a Monomer Database entry from testAA, and from the overridden
+    // meG, which claims the natural analog A but isn't in Ala's popup. The core
+    // analogs dA and meA alone wouldn't give it an entry, since they're already
+    // in its popup. testNA gives the adenine button a popup with its standard
+    // monomer and the entry.
     const std::vector<std::string> expected_entries = {"ala_btn", "na_a_btn"};
     BOOST_TEST(get_buttons_with_monomer_db_entry(widget) == expected_entries,
                boost::test_tools::per_element());
@@ -612,12 +614,18 @@ BOOST_AUTO_TEST_CASE(monomer_db_entry_opens_monomer_db_popup)
         const char* button_name;
         MonomerDbPolymerType polymer_type;
         std::string analog;
-        std::string symbol;
+        std::vector<std::string> symbols;
     };
-    for (const auto& [button_name, polymer_type, analog, symbol] :
-         {Case{"ala_btn", MonomerDbPolymerType::PEPTIDE, "A", "testAA"},
-          Case{"na_dr_btn", MonomerDbPolymerType::NUCLEIC_ACID, "R",
-               "sugar"}}) {
+    // the table also lists the alanine button's core analogs
+    for (const auto& [button_name, polymer_type, analog, symbols] :
+         {Case{"ala_btn",
+               MonomerDbPolymerType::PEPTIDE,
+               "A",
+               {"dA", "meA", "testAA"}},
+          Case{"na_dr_btn",
+               MonomerDbPolymerType::NUCLEIC_ACID,
+               "R",
+               {"sugar"}}}) {
         BOOST_TEST_CONTEXT(button_name)
         {
             auto* popup = get_symbol_popup(widget, button_name);
@@ -631,8 +639,8 @@ BOOST_AUTO_TEST_CASE(monomer_db_entry_opens_monomer_db_popup)
                 make_natural_analog_filter(
                     polymer_type, NaturalAnalogFilter::SPECIFIC, analog));
             BOOST_TEST(search_box->text().isEmpty());
-            BOOST_TEST(get_monomer_db_symbols(*get_monomer_db_table(
-                           *db_popup)) == std::vector<std::string>{symbol},
+            BOOST_TEST(get_monomer_db_symbols(
+                           *get_monomer_db_table(*db_popup)) == symbols,
                        boost::test_tools::per_element());
             BOOST_CHECK(model.getDrawTool() == draw_tool);
             db_popup->hide();
@@ -1179,6 +1187,79 @@ BOOST_AUTO_TEST_CASE(activate_monomer_db_monomer)
     widget.activateMonomerDbMonomer(none);
     BOOST_TEST(pinged.empty());
     BOOST_CHECK(model.getMonomerDbMonomer() == chem);
+}
+
+/**
+ * Without a canvas selection, activating a monomer from a standard monomer
+ * button's long-press popup switches to the button's page and activates the
+ * monomer through that button, leaving the pages' last-used database monomers
+ * alone. A monomer that's the standard monomer of one button and an analog in
+ * another button's popup (e.g. dR) belongs to its own button. A monomer that
+ * isn't in any popup is ignored.
+ */
+BOOST_AUTO_TEST_CASE(activate_popup_monomer)
+{
+    using rdkit_extensions::MonomerID;
+    ResetMonomerDatabase reset_database;
+    load_mixed_db_monomers();
+    SketcherModel model;
+    MonomerToolWidget widget;
+    widget.setModel(&model);
+    widget.show();
+    const MonomerID pep{"pepX", ChainType::PEPTIDE};
+    widget.activateMonomerDbMonomer(pep);
+    widget.findChild<QAbstractButton*>("nucleic_monomer_btn")->click();
+    BOOST_CHECK(model.getMonomerToolType() == MonomerToolType::NUCLEIC_ACID);
+    auto* last_used_button = get_last_used_button(widget);
+
+    BOOST_TEST(widget.activatePopupMonomer({"meA", ChainType::PEPTIDE}));
+    BOOST_CHECK(model.getMonomerToolType() == MonomerToolType::AMINO_ACID);
+    BOOST_CHECK(model.getDrawTool() == DrawTool::MONOMER);
+    BOOST_CHECK(model.getAminoAcidTool() == AminoAcidTool::ALA);
+    BOOST_TEST(model.getValueString(ModelKey::AMINO_ACID_SYMBOL) == "meA");
+    BOOST_TEST((model.getDrawToolToRestore(MonomerToolType::AMINO_ACID) ==
+                DrawTool::MONOMER));
+    check_visible_page(widget, true);
+    auto* ala_button = get_monomer_button(widget, "ala_btn");
+    BOOST_TEST(ala_button->isChecked());
+    BOOST_TEST(ala_button->text() == "meA");
+    BOOST_CHECK(model.getMonomerDbMonomer(MonomerToolType::AMINO_ACID) == pep);
+    BOOST_TEST(!last_used_button->isChecked());
+
+    struct Expected {
+        std::string symbol;
+        NucleicAcidTool tool;
+    };
+    for (const auto& [symbol, tool] : {Expected{"dR", NucleicAcidTool::dR},
+                                       Expected{"R", NucleicAcidTool::R},
+                                       Expected{"P", NucleicAcidTool::P}}) {
+        BOOST_TEST_CONTEXT(symbol)
+        {
+            BOOST_TEST(widget.activatePopupMonomer({symbol, ChainType::RNA}));
+            BOOST_CHECK(model.getMonomerToolType() ==
+                        MonomerToolType::NUCLEIC_ACID);
+            BOOST_CHECK(model.getDrawTool() == DrawTool::MONOMER);
+            BOOST_CHECK(model.getNucleicAcidTool() == tool);
+            const auto mutation = model.getValue(ModelKey::NUCLEIC_ACID_SYMBOL)
+                                      .value<NucleicAcidMutation>();
+            BOOST_CHECK(mutation.tool == tool);
+            BOOST_TEST(mutation.symbol.toStdString() == symbol);
+        }
+    }
+
+    // monomers that aren't in a popup, including a peptide with a nucleic
+    // acid analog's symbol, are ignored
+    QSignalSpy pinged(&model, &SketcherModel::valuePinged);
+    for (const auto& monomer : {pep, MonomerID{"chem", ChainType::CHEM},
+                                MonomerID{"meA", ChainType::RNA},
+                                MonomerID{"", ChainType::PEPTIDE}}) {
+        BOOST_TEST_CONTEXT(monomer.symbol)
+        {
+            BOOST_TEST(!widget.activatePopupMonomer(monomer));
+        }
+    }
+    BOOST_TEST(pinged.empty());
+    BOOST_CHECK(model.getNucleicAcidTool() == NucleicAcidTool::P);
 }
 
 /**

@@ -33,7 +33,7 @@ import {
   loadDatabase,
   findMonomerDatabaseRow,
   monomerDatabaseRow,
-  monomerDatabaseSymbols,
+  monomerDatabaseSymbolsExceptCoreAnalogs,
   monomerDatabaseTable,
   openMonomerDatabase,
   openMonomerDatabaseFromPalette,
@@ -54,12 +54,13 @@ async function expectPalette(page, button, symbols) {
 
 /**
  * Check the symbols in the Monomer Database popup's table on the current page,
- * with no search text
+ * with no search text, ignoring the core analogs (SKETCH-2941), which every
+ * database leaves in the table
  */
 async function expectTable(page, symbols) {
   await openMonomerDatabase(page);
   await searchMonomerDatabase(page, '');
-  expect(await monomerDatabaseSymbols(page)).toEqual(symbols);
+  expect(await monomerDatabaseSymbolsExceptCoreAnalogs(page)).toEqual(symbols);
   await closeMonomerDatabase(page);
 }
 
@@ -67,7 +68,7 @@ test('SKETCH-2870: defaults and successive database replacements refresh the Mon
   page,
 }) => {
   // with no custom database, the table holds the core monomers with no
-  // natural analog
+  // natural analog, and the core analogs
   await expectTable(page, ['ac', 'am']);
   await chooseFromMonomerDatabase(page, 'ac');
   await expectCursor(page, 'monomer-db-ac-cursor.png');
