@@ -154,6 +154,27 @@ Chain RDKIT_EXTENSIONS_API get_polymer(const RDKit::ROMol& monomer_mol,
                                        std::string_view polymer_id);
 
 /**
+ * Get the one-letter sequence of a linear peptide or nucleic acid polymer.
+ *
+ * For a peptide, each monomer gives its label if it is one character,
+ * otherwise X: PEPTIDE1{A.[Aib].D} gives AXD.
+ *
+ * For a nucleic acid (HELM labels both RNA and DNA as RNA), only the
+ * nucleobases are written, with N for a base whose label isn't one character;
+ * sugars and phosphates are left out: RNA1{R(A)P.[dR](C)P.R(G)} gives ACG.
+ *
+ * @param monomer_mol monomeric molecule containing the polymer
+ * @param polymer_id ID of the polymer, e.g. PEPTIDE1 or RNA1
+ * @return the one-letter sequence of the polymer
+ * @throws std::invalid_argument if the polymer is not a PEPTIDE or RNA polymer,
+ * or if an atom in it has no monomer label, as for the placeholder atoms added
+ * for a repetition at the start or end of a polymer
+ */
+[[nodiscard]] RDKIT_EXTENSIONS_API std::string
+toMonomerSequence(const RDKit::ROMol& monomer_mol,
+                  const std::string& polymer_id);
+
+/**
  * Get the HELM supplementary info substance group
  *
  * @param cg_mol coarse grain molecule

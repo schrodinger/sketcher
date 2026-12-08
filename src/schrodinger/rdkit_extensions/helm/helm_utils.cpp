@@ -257,6 +257,36 @@ Chain get_polymer(const RDKit::ROMol& monomer_mol, std::string_view polymer_id)
     return {atoms, bonds, annotation};
 }
 
+std::string toMonomerSequence(const RDKit::ROMol& monomer_mol,
+                              const std::string& polymer_id)
+{
+    const bool is_peptide = polymer_id.starts_with("PEPTIDE");
+    // HELM labels both DNA and RNA as RNA
+    const bool is_nucleic_acid = polymer_id.starts_with("RNA");
+    if (!is_peptide && !is_nucleic_acid) {
+        throw std::invalid_argument("Unsupported polymer type: " + polymer_id);
+    }
+    const char nonstandard_letter = is_nucleic_acid ? 'N' : 'X';
+
+    std::string sequence;
+    for (auto atom_idx : get_atoms_in_polymer_chain(monomer_mol, polymer_id)) {
+        const auto atom = monomer_mol.getAtomWithIdx(atom_idx);
+        std::string label;
+        if (!atom->getPropIfPresent(ATOM_LABEL, label)) {
+            throw std::invalid_argument("Atom " + std::to_string(atom_idx) +
+                                        " in " + polymer_id +
+                                        " has no monomer label");
+        }
+        bool is_branch_monomer = false;
+        atom->getPropIfPresent(BRANCH_MONOMER, is_branch_monomer);
+        if (is_nucleic_acid && !is_branch_monomer) {
+            continue;
+        }
+        sequence += (label.size() == 1 ? label.front() : nonstandard_letter);
+    }
+    return sequence;
+}
+
 [[nodiscard]] const RDKit::SubstanceGroup*
 get_supplementary_info(const RDKit::ROMol& mol)
 {
