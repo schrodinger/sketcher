@@ -82,7 +82,7 @@ enum class EditAtomPropertiesField {
  * An exception thrown when the user enters an invalid value for a property
  * (e.g. an atomic symbol that doesn't correspond to any element)
  */
-class InvalidAtomPropertyError : public std::runtime_error
+class SKETCHER_API InvalidAtomPropertyError : public std::runtime_error
 {
   public:
     using std::runtime_error::runtime_error;
