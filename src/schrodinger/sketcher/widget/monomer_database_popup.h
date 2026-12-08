@@ -16,6 +16,7 @@
 
 class QModelIndex;
 class QRect;
+class QTimer;
 
 namespace Ui
 {
@@ -55,6 +56,11 @@ class SketcherModel;
  * A table row is selected only when the model's active draw tool is the
  * current page's database monomer, there's no canvas selection, and that
  * monomer is in the table.
+ *
+ * The right-hand pane describes the filter and shows the atomistic structure of
+ * the relevant monomer: the selected row if there is one, otherwise the table's
+ * current row. The structure is the monomer's SMILES from the database, as
+ * stored, so any capping groups and atom-map numbers are shown.
  */
 class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
 {
@@ -126,10 +132,27 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
     bool isMutationMode() const;
 
     /**
+     * Render the structure of the preview row now, rather than waiting for the
+     * deferred update that follows a change of selection, current row or
+     * database. This does nothing if the preview is already up to date.
+     */
+    void updatePreview();
+
+    /**
+     * @return The monomer of the row whose structure the preview shows, or
+     * nullopt if the preview is empty because there's no preview row. This is
+     * set even if the monomer's SMILES couldn't be rendered, in which case the
+     * preview is also empty. The preview may be out of date until the deferred
+     * update runs (see updatePreview()).
+     */
+    std::optional<rdkit_extensions::MonomerID> getPreviewMonomer() const;
+
+    /**
      * Resize the popup to fit next to the anchor inside the bounds, and move it
-     * there. The table shrinks to keep the popup inside the bounds, down to
-     * the popup's minimum size. If the minimum size doesn't fit, the popup's
-     * top-left corner is kept inside the bounds.
+     * there. The table and the structure preview shrink to keep the popup
+     * inside the bounds, down to the popup's minimum size. The preview always
+     * keeps the structure's aspect ratio. If the minimum size doesn't fit, the
+     * popup's top-left corner is kept inside the bounds.
      *
      * The popup calls this when it opens and whenever its screen's available
      * geometry changes.
@@ -172,13 +195,16 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
     void openPopup();
 
     /**
-     * Re-read the table's monomers from the database, then update the table
+     * Re-read the table's monomers from the database, then update the table.
+     * This also clears the preview, since a monomer's SMILES may have changed
+     * even if its ID didn't.
      */
     void refreshDatabase();
 
     /**
      * Re-run the filter and sort, then update the table and the widgets that
-     * depend on the filter (the filter button and the Type column)
+     * depend on the filter (the filter button, the Type column, and the
+     * description)
      */
     void refilter();
 
@@ -247,6 +273,25 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
      */
     std::optional<int> getModelSelectedRow() const;
 
+    /**
+     * @return The row whose structure the preview should show: the selected
+     * row if there is one, otherwise the valid current row, or nullopt if
+     * there's neither
+     */
+    std::optional<int> getPreviewRow() const;
+
+    /**
+     * Update the preview once control returns to the event loop, which
+     * coalesces rapid changes such as keyboard browsing
+     */
+    void schedulePreviewUpdate();
+
+    /**
+     * Clear the preview and forget which monomer it showed, so that the next
+     * update renders the preview row again
+     */
+    void clearPreview();
+
     std::unique_ptr<Ui::MonomerDatabasePopup> m_ui;
     const SketcherModel* m_model;
     MonomerDatabaseTableModel* m_table_model = nullptr;
@@ -265,6 +310,11 @@ class SKETCHER_API MonomerDatabasePopup : public SketcherViewWithWasmOutlineFix
     // whether the table is being updated programmatically, during which
     // selection changes must not choose a monomer
     bool m_updating_table = false;
+    // The monomer whose structure the preview shows, which caches the rendered
+    // image until the preview row or the database changes
+    std::optional<rdkit_extensions::MonomerID> m_preview_monomer;
+    // A single-shot, zero-interval timer for deferred preview updates
+    QTimer* m_preview_timer = nullptr;
     // The side bar's monomer database button
     QPointer<QWidget> m_anchor;
     std::vector<QMetaObject::Connection> m_screen_connections;

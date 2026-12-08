@@ -45,6 +45,7 @@
 #include "schrodinger/sketcher/widget/monomer_database_table_view.h"
 #include "schrodinger/sketcher/widget/monomer_tool_widget.h"
 #include "schrodinger/sketcher/widget/multi_select_combo_box.h"
+#include "schrodinger/sketcher/widget/scaled_picture_label.h"
 #include "schrodinger/sketcher/widget/sketcher_top_bar.h"
 #include "schrodinger/sketcher/widget/widget_utils.h"
 
@@ -178,6 +179,30 @@ static std::string get_current_symbol(QTableView& table)
         return "";
     }
     return table.model()->index(index.row(), 0).data().toString().toStdString();
+}
+
+/**
+ * @return The popup's structure preview
+ */
+static ScaledPictureLabel* get_preview_label(MonomerDatabasePopup& popup)
+{
+    return find_popup_child<ScaledPictureLabel>(popup, "monomer_db_image_lbl");
+}
+
+/**
+ * Let the popup's deferred preview update run, then return the symbol of the
+ * monomer whose structure the preview shows, or "" if it shows none. Every
+ * monomer that this is used with can be rendered, so the preview has a picture
+ * exactly when it shows a monomer.
+ */
+static std::string get_preview_symbol(MonomerDatabasePopup& popup)
+{
+    QApplication::processEvents();
+    const auto monomer = popup.getPreviewMonomer();
+    auto* label = get_preview_label(popup);
+    BOOST_TEST(label->hasPicture() == monomer.has_value());
+    BOOST_TEST(label->pixmap().isNull() == !monomer.has_value());
+    return monomer.has_value() ? monomer->symbol : "";
 }
 
 /**
@@ -1189,6 +1214,9 @@ BOOST_AUTO_TEST_CASE(bounds)
     load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
     auto* popup = fixture.openPopup();
     auto* table = get_monomer_db_table(*popup);
+    auto* preview = get_preview_label(*popup);
+    click_monomer_db_row(*table, "pepA");
+    BOOST_REQUIRE(get_preview_symbol(*popup) == "pepA");
     const auto full_size = popup->sizeHint();
     const auto minimum_size = popup->minimumSizeHint();
     BOOST_REQUIRE(minimum_size.height() < full_size.height());
@@ -1200,6 +1228,11 @@ BOOST_AUTO_TEST_CASE(bounds)
     popup->updateGeometryToFit(anchor, bounds);
     BOOST_TEST(popup->size() == full_size);
     BOOST_TEST(popup->pos() == QPoint(100, anchor.bottom() + 1));
+    QApplication::processEvents();
+    const auto full_preview_size = preview->size();
+    BOOST_TEST(full_preview_size == preview->sizeHint());
+    BOOST_TEST(preview->pixmap().deviceIndependentSize().toSize() ==
+               full_preview_size);
 
     // above the anchor, at full size
     anchor.moveTop(bounds.bottom() - 50);
@@ -1229,10 +1262,15 @@ BOOST_AUTO_TEST_CASE(bounds)
     BOOST_TEST(popup->pos() == QPoint(100, anchor.bottom() + 1));
     QApplication::processEvents();
     BOOST_TEST(table->height() < table_height);
+    // the preview shrinks too, and its image is rendered at its new size
+    BOOST_TEST(preview->height() < full_preview_size.height());
+    BOOST_TEST(preview->pixmap().deviceIndependentSize().toSize() ==
+               preview->size());
     // the other controls stay accessible
     for (const auto* name :
          {"monomer_db_close_btn", "monomer_db_search_le",
-          "monomer_db_close_link", "monomer_db_match_count_lbl"}) {
+          "monomer_db_close_link", "monomer_db_match_count_lbl",
+          "monomer_db_description_lbl", "monomer_db_image_lbl"}) {
         auto* child = popup->findChild<QWidget*>(name);
         BOOST_TEST_CONTEXT(name)
         {
@@ -1703,6 +1741,235 @@ BOOST_AUTO_TEST_CASE(cross_page_mutation)
             popup->hide();
         }
     }
+}
+
+/**
+ * The description describes the filter, and updates live as the filter changes
+ */
+BOOST_AUTO_TEST_CASE(description)
+{
+    PopupFixture fixture;
+    load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
+    auto* popup = fixture.openPopup();
+    auto* label =
+        find_popup_child<QLabel>(*popup, "monomer_db_description_lbl");
+    BOOST_TEST(label->text() == "Peptide or structure monomers");
+
+    auto* filter_popup = open_filter_popup(*popup);
+    struct Change {
+        const char* combo_name;
+        QString item;
+        QString description;
+    };
+    for (const auto& [combo_name, item, description] :
+         {Change{"monomer_type_combo", "Terminal",
+                 "Peptide, terminal monomers"},
+          Change{"natural_analog_combo", "None",
+                 "Peptide, terminal monomers with no natural analog"},
+          Change{"monomer_type_combo", "Any",
+                 "Peptide or structure monomers with no natural analog"},
+          Change{"natural_analog_combo", "C", "Peptide, Cys analogs"},
+          Change{"monomer_type_combo", "Backbone",
+                 "Peptide, backbone, Cys analogs"},
+          Change{"natural_analog_combo", "Any",
+                 "Peptide, backbone monomers with any natural analog"}}) {
+        BOOST_TEST_CONTEXT(combo_name << " " << item.toStdString())
+        {
+            choose_filter_item(*filter_popup, combo_name, item);
+            BOOST_TEST(label->text() == description);
+            BOOST_TEST(label->text().toStdString() ==
+                       popup->getFilter().getDescription());
+        }
+    }
+    set_polymer_type_checked(*filter_popup, "Structure", false);
+    set_polymer_type_checked(*filter_popup, "Peptide", false);
+    set_polymer_type_checked(*filter_popup, "Nucleic acid", true);
+    choose_filter_item(*filter_popup, "natural_analog_combo", "A");
+    BOOST_TEST(label->text() == "Nucleic acid, A analogs");
+    find_popup_child<QToolButton>(*popup, "filter_clear_all_link")->click();
+    BOOST_TEST(label->text() == "All monomers");
+    filter_popup->hide();
+    popup->hide();
+
+    // the nucleic acid page's default filter
+    fixture.clickPageButton(false);
+    popup = fixture.openPopup();
+    BOOST_TEST(label->text() == "Nucleic acid or structure monomers");
+    popup->hide();
+
+    // a filter requested when opening the popup
+    popup->showPopupWithFilter(
+        MonomerDatabaseFilter(MonomerDbPolymerType::CHEM));
+    BOOST_TEST(label->text() == "Structure monomers");
+    popup->hide();
+}
+
+/**
+ * The preview shows the selected row, or the current row when no row is
+ * selected, and is empty when there's neither
+ */
+BOOST_AUTO_TEST_CASE(preview_follows_selection_and_current_row)
+{
+    PopupFixture fixture;
+    load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
+    auto* popup = fixture.openPopup();
+    auto* table = get_monomer_db_table(*popup);
+    auto set_current_row = [table](const std::string& symbol) {
+        auto row = find_monomer_db_row(*table, symbol);
+        BOOST_REQUIRE(row.has_value());
+        table->selectionModel()->setCurrentIndex(table->model()->index(*row, 0),
+                                                 QItemSelectionModel::NoUpdate);
+    };
+    BOOST_TEST(get_preview_symbol(*popup) == "");
+
+    click_monomer_db_row(*table, "pepA");
+    BOOST_TEST(get_preview_symbol(*popup) == "pepA");
+    // the selected row takes precedence over the current row
+    set_current_row("Zeta");
+    BOOST_TEST(get_selected_rows(*table).size() == 1);
+    BOOST_TEST(get_preview_symbol(*popup) == "pepA");
+
+    // a standard tool clears the selection, which leaves the current row
+    fixture.widget.findChild<QAbstractButton*>("ala_btn")->click();
+    BOOST_TEST(get_selected_rows(*table).empty());
+    BOOST_TEST(get_preview_symbol(*popup) == "Zeta");
+    set_current_row("pepX");
+    BOOST_TEST(get_preview_symbol(*popup) == "pepX");
+
+    // losing both the selection and the current row clears the preview, both
+    // directly and when the current row is filtered out
+    table->selectionModel()->clearCurrentIndex();
+    BOOST_TEST(get_preview_symbol(*popup) == "");
+    set_current_row("pepX");
+    BOOST_TEST(get_preview_symbol(*popup) == "pepX");
+    get_search_box(*popup)->setText("Zeta");
+    BOOST_TEST(get_preview_symbol(*popup) == "");
+    get_search_box(*popup)->clear();
+
+    // keyboard browsing in tool mode activates and previews each row
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    const auto symbol = get_current_symbol(*table);
+    BOOST_TEST(!symbol.empty());
+    BOOST_TEST(get_preview_symbol(*popup) == symbol);
+    BOOST_TEST(fixture.model.getMonomerDbMonomer().symbol == symbol);
+
+    // reopening clears the current row, so the preview is empty unless the
+    // model selects a row
+    fixture.widget.findChild<QAbstractButton*>("ala_btn")->click();
+    popup->hide();
+    popup = fixture.openPopup();
+    BOOST_TEST(!popup->getPreviewMonomer().has_value());
+    BOOST_TEST(get_preview_symbol(*popup) == "");
+    click_monomer_db_row(*table, "chem1");
+    popup->hide();
+    popup = fixture.openPopup();
+    // the preview is rendered before the popup is shown
+    BOOST_CHECK(popup->getPreviewMonomer() ==
+                (MonomerID{"chem1", ChainType::CHEM}));
+    BOOST_TEST(get_preview_symbol(*popup) == "chem1");
+    popup->hide();
+}
+
+/**
+ * In mutation mode, keyboard browsing previews the current row without
+ * mutating, and a commit leaves the committed row's preview visible
+ */
+BOOST_AUTO_TEST_CASE(preview_mutation_mode)
+{
+    MutationFixture fixture;
+    auto* popup = open_monomer_db_popup(fixture.sk);
+    BOOST_REQUIRE(popup->isMutationMode());
+    auto* table = get_monomer_db_table(*popup);
+    BOOST_TEST(get_preview_symbol(*popup) == "");
+
+    table->setFocus();
+    for (int i = 0; i < 2; ++i) {
+        QTest::keyClick(table, Qt::Key_Down);
+        const auto symbol = get_current_symbol(*table);
+        BOOST_TEST(!symbol.empty());
+        BOOST_TEST(get_preview_symbol(*popup) == symbol);
+    }
+    BOOST_TEST(fixture.getHelm() == "PEPTIDE1{A}$$$$V2.0");
+
+    click_monomer_db_row(*table, "pepA");
+    BOOST_TEST(fixture.getHelm() == "PEPTIDE1{[pepA]}$$$$V2.0");
+    BOOST_TEST(get_selected_rows(*table).empty());
+    BOOST_TEST(get_preview_symbol(*popup) == "pepA");
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
+        BOOST_TEST_CONTEXT("key=" << key)
+        {
+            table->setFocus();
+            QTest::keyClick(table, Qt::Key_Down);
+            QTest::keyClick(table, key);
+            const auto symbol = get_current_symbol(*table);
+            BOOST_TEST(fixture.getHelm() ==
+                       "PEPTIDE1{[" + symbol + "]}$$$$V2.0");
+            BOOST_TEST(get_preview_symbol(*popup) == symbol);
+        }
+    }
+    popup->hide();
+}
+
+/**
+ * @return A database with a single "pepX" peptide with the given SMILES
+ */
+static std::string get_pep_x_json(const std::string& smiles)
+{
+    return R"([{"symbol":"pepX","polymer_type":"PEPTIDE","natural_analog":"X",
+                "smiles":")" +
+           smiles + R"(","name":"Peptide without analog",
+                "monomer_type":"backbone","author":"test"}])";
+}
+
+/**
+ * A database change re-renders the preview even if its monomer keeps the same
+ * ID, since the SMILES may have changed, and a replacement that can't be
+ * rendered leaves the preview empty rather than showing the old structure
+ */
+BOOST_AUTO_TEST_CASE(preview_database_refresh)
+{
+    PopupFixture fixture;
+    load_custom_monomers(get_pep_x_json("CN"), 1);
+    auto* popup = fixture.openPopup();
+    auto* table = get_monomer_db_table(*popup);
+    auto* label = get_preview_label(*popup);
+    click_monomer_db_row(*table, "pepX");
+    BOOST_TEST(get_preview_symbol(*popup) == "pepX");
+    const auto old_image = label->pixmap().toImage();
+
+    load_custom_monomers(get_pep_x_json("c1ccccc1CN"), 1);
+    // the database monomer survives the change
+    BOOST_TEST(get_selected_rows(*table).size() == 1);
+    BOOST_TEST(get_preview_symbol(*popup) == "pepX");
+    BOOST_CHECK(label->pixmap().toImage() != old_image);
+
+    // The database checks the SMILES when it's loaded, unless canonicalization
+    // is skipped, so skip it to load a SMILES that can't be parsed
+    auto result = MonomerDatabase::instance().loadMonomersFromJson(
+        get_pep_x_json("C1CC"), /*run_smiles_canonicalization=*/false);
+    BOOST_REQUIRE(result.second.empty());
+    QApplication::processEvents();
+    BOOST_CHECK(popup->getPreviewMonomer() ==
+                (MonomerID{"pepX", ChainType::PEPTIDE}));
+    BOOST_TEST(get_selected_rows(*table).size() == 1);
+    BOOST_TEST(!label->hasPicture());
+    BOOST_TEST(label->pixmap().isNull());
+
+    // browsing away and back doesn't crash or show anything for it either
+    click_monomer_db_row(*table, "ac");
+    BOOST_TEST(get_preview_symbol(*popup) == "ac");
+    click_monomer_db_row(*table, "pepX");
+    QApplication::processEvents();
+    BOOST_TEST(!label->hasPicture());
+
+    // a refresh while the popup is hidden is shown when it reopens
+    popup->hide();
+    load_custom_monomers(get_pep_x_json("CN"), 1);
+    popup = fixture.openPopup();
+    BOOST_TEST(get_preview_symbol(*popup) == "pepX");
+    BOOST_CHECK(label->pixmap().toImage() == old_image);
+    popup->hide();
 }
 
 } // namespace sketcher
