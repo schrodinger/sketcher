@@ -70,12 +70,12 @@ struct FieldState {
     int maximum = 99;
     // the allowed values for int fields that the user picks from a list. If
     // this is empty, any value between minimum and maximum is allowed.
-    std::vector<Choice> choices;
+    std::vector<Choice> choices = {};
     // The tooltip for the field, which views should show for both the field's
     // widget and its label. An empty string means no tooltip. Views should not
     // set their own tooltips (e.g. in a .ui file) so that tooltips can be
     // shared between views.
-    std::string tooltip;
+    std::string tooltip = {};
 
     bool operator==(const FieldState& other) const = default;
 };
