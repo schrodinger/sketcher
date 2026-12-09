@@ -258,22 +258,46 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(repeat_sequences)
 
-BOOST_AUTO_TEST_CASE(homopolymer_limitation)
+BOOST_AUTO_TEST_CASE(homopolymer_length_thresholds)
 {
-    // CRITICAL LIMITATION: Sequences longer than max_k with same residue
-    // have identical fingerprints.
+    const auto short_helm = "PEPTIDE1{A.A.A.A}$$$$V2.0";
+    const auto long_helm = "PEPTIDE1{A.A.A.A.A}$$$$V2.0";
 
     BiologicsFingerprintConfig config;
-    config.max_k = 4;
+    BOOST_CHECK(
+        is_substructure_fingerprint_match(short_helm, long_helm, config));
+    BOOST_CHECK(
+        !is_substructure_fingerprint_match(long_helm, short_helm, config));
 
-    auto fp_4 = generate_fp("PEPTIDE1{A.A.A.A}$$$$V2.0", config);
-    auto fp_5 = generate_fp("PEPTIDE1{A.A.A.A.A}$$$$V2.0", config);
-    auto fp_10 = generate_fp("PEPTIDE1{A.A.A.A.A.A.A.A.A.A}$$$$V2.0", config);
+    config.length_limit = 4;
+    BOOST_CHECK(*generate_fp(short_helm, config) ==
+                *generate_fp(long_helm, config));
 
-    // All should have identical k-mer sets when k ≤ max_k
-    // This is a known limitation, not a bug
-    BOOST_CHECK_EQUAL(fp_4->getNumOnBits(), fp_5->getNumOnBits());
-    BOOST_CHECK_EQUAL(fp_4->getNumOnBits(), fp_10->getNumOnBits());
+    config.length_limit = 0;
+    BOOST_CHECK(*generate_fp(short_helm, config) ==
+                *generate_fp(long_helm, config));
+}
+
+BOOST_AUTO_TEST_CASE(length_lanes_follow_backbone_connectivity)
+{
+    // Monomer keys are identical across the query and every target. Limiting
+    // max_k to one isolates the length check from the topology hash features.
+    const BiologicsFingerprintConfig config{8192, 3, 1};
+    const auto query = "PEPTIDE1{C.C.C.C.C}$$$$V2.0";
+    const auto chains = "PEPTIDE1{C.C.C}|PEPTIDE2{C.C}$$$$V2.0";
+    const auto sidechain =
+        "PEPTIDE1{C.C.C}|PEPTIDE2{C.C}$PEPTIDE1,PEPTIDE2,3:R3-1:R3$$$V2.0";
+    const auto backbone =
+        "PEPTIDE1{C.C.C}|PEPTIDE2{C.C}$PEPTIDE1,PEPTIDE2,3:R2-1:R1$$$V2.0";
+    const auto cycle = "PEPTIDE1{C.C.C.C.C}$PEPTIDE1,PEPTIDE1,5:R2-1:R1$$$V2.0";
+    BOOST_CHECK(!is_substructure_fingerprint_match(query, chains, config));
+    BOOST_CHECK(!is_substructure_fingerprint_match(query, sidechain, config));
+    BOOST_CHECK(is_substructure_fingerprint_match(query, backbone, config));
+    BOOST_CHECK(is_substructure_fingerprint_match(query, cycle, config));
+
+    const auto disconnected_query = "PEPTIDE1{C.C.C}|PEPTIDE2{C.C.C}$$$$V2.0";
+    BOOST_CHECK(
+        !is_substructure_fingerprint_match(disconnected_query, query, config));
 }
 
 BOOST_AUTO_TEST_CASE(context_helps_distinguish_repeats)

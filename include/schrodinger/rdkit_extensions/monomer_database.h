@@ -97,6 +97,8 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
     using all_smiles_t = std::vector<monomer_smiles_t>;
     using enumerated_core_smiles_map_t =
         std::unordered_map<std::string, MonomerID>;
+    using enumerated_core_rgroup_smiles_map_t =
+        std::unordered_map<std::string, std::vector<MonomerID>>;
 
     // Get the current DB instance. It will always contain an
     // up-to-date table with our core monomer, and MAY contain
@@ -203,6 +205,29 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
     [[nodiscard]] const enumerated_core_smiles_map_t&
     getEnumeratedCoreSmiles() const;
 
+    /**
+     * Return a lookup table for identifying custom peptide monomers from their
+     * CORE_SMILES + RGROUPS definitions, used by toMonomeric() when a fragment
+     * doesn't match any monomer's SMILES exactly.
+     *
+     * For each peptide monomer that defines both CORE_SMILES and RGROUPS (in
+     * practice, custom monomers; a custom definition overrides a built-in one
+     * with the same symbol), every combination of the core with or without each
+     * of its leaving groups is built. Each combination is entered under its
+     * coreRGroupLookupKey(), a skeleton-only SMILES that ignores
+     * stereochemistry and hydrogens. Several monomers can share a key (e.g.
+     * stereoisomers), so the values are lists of candidates that callers must
+     * confirm with a full match.
+     *
+     * Hydrogen-only leaving groups are ignored, and monomers with more than 10
+     * remaining leaving groups or with unparseable definitions are left out.
+     *
+     * The table is built on first use and discarded whenever the database is
+     * modified.
+     */
+    [[nodiscard]] const enumerated_core_rgroup_smiles_map_t&
+    getEnumeratedCoreRGroupSmiles() const;
+
     // Returns non-natural monomers grouped by their natural analog symbol.
     // Only returns monomers where SYMBOL != NATURAL_ANALOG.
     [[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
@@ -272,6 +297,9 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
     // Cache for enumerated core SMILES to monomer symbol and chain type.
     mutable std::optional<enumerated_core_smiles_map_t>
         m_enumerated_core_smiles_cache;
+
+    mutable std::optional<enumerated_core_rgroup_smiles_map_t>
+        m_core_rgroup_smiles_cache;
 
     // Cache for complex monomer queries
     mutable std::optional<std::vector<ResidueQuery>> m_complex_monomer_queries;

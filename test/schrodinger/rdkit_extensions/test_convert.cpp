@@ -233,6 +233,30 @@ BOOST_DATA_TEST_CASE(test_reactions_roundtrip,
                                     "Unable to determine format");
 }
 
+BOOST_AUTO_TEST_CASE(test_shared_12829_binary_reaction_stereo)
+{
+    const std::map<int, std::pair<std::string, std::string>> cases = {
+        {1, {"@", "@@"}}, {2, {"@", "@"}}, {3, {"@", ""}}, {4, {"", "@"}}};
+    for (const auto& [flag, tags] : cases) {
+        auto rxn =
+            to_rdkit_reaction(fmt::format("[CH3:1][C{}H:2](Br)[CH2:3][CH3:4]>>"
+                                          "[CH3:1][C{}H:2](F)[CH2:3][CH3:4]",
+                                          tags.first, tags.second),
+                              Format::SMARTS);
+        auto atom = rxn->getProducts()[0]->getAtomWithIdx(1);
+        for (bool clear_flag : {false, true}) {
+            if (clear_flag) {
+                atom->clearProp(RDKit::common_properties::molInversionFlag);
+            }
+            auto restored =
+                to_rdkit_reaction(to_string(*rxn, Format::RDMOL_BINARY_BASE64));
+            BOOST_TEST(
+                restored->getProducts()[0]->getAtomWithIdx(1)->getProp<int>(
+                    RDKit::common_properties::molInversionFlag) == flag);
+        }
+    }
+}
+
 BOOST_DATA_TEST_CASE(testDoNotForceKekulizationOnExport,
                      boost::unit_test::data::make(MOL_FORMATS))
 {

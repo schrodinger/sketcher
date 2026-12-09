@@ -14,6 +14,9 @@
 #include <rdkit/GraphMol/RWMol.h>
 #include <rdkit/GraphMol/ROMol.h>
 #include <rdkit/GraphMol/MonomerInfo.h>
+#include <rdkit/GraphMol/MolOps.h>
+#include <rdkit/GraphMol/SmilesParse/SmilesParse.h>
+#include <rdkit/GraphMol/SmilesParse/SmilesWrite.h>
 
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -157,6 +160,30 @@ BOOST_AUTO_TEST_CASE(TestGetNaturalAnalog)
     // peptide caps do not have analogs!
     auto ace_analog = mdb.getNaturalAnalog("ACE", ChainType::PEPTIDE);
     BOOST_CHECK(!ace_analog.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(TestRiboseStereochemistry)
+{
+    // The ribose backbone monomer must be beta-D-ribofuranose; it used to
+    // have the wrong configuration at the anomeric carbon (C1).
+    auto smiles =
+        MonomerDatabase::instance().getMonomerSmiles("R", ChainType::RNA);
+    BOOST_REQUIRE(smiles.has_value());
+
+    auto canonicalize = [](const std::string& input) {
+        std::unique_ptr<RDKit::RWMol> mol(RDKit::SmilesToMol(input));
+        BOOST_REQUIRE(mol);
+        for (auto atom : mol->atoms()) {
+            atom->setAtomMapNum(0);
+        }
+        RDKit::MolOps::removeHs(*mol);
+        return RDKit::MolToSmiles(*mol);
+    };
+
+    // beta-D-ribofuranose (PubChem CID 447347)
+    const std::string beta_d_ribofuranose =
+        "C([C@@H]1[C@H]([C@H]([C@@H](O1)O)O)O)O";
+    BOOST_CHECK_EQUAL(canonicalize(*smiles), canonicalize(beta_d_ribofuranose));
 }
 
 BOOST_AUTO_TEST_CASE(TestGetMonomerDbFromSql)

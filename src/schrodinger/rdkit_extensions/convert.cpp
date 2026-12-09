@@ -14,6 +14,7 @@
 #include <rdkit/GraphMol/ChemReactions/Reaction.h>
 #include <rdkit/GraphMol/ChemReactions/ReactionParser.h>
 #include <rdkit/GraphMol/ChemReactions/ReactionPickler.h>
+#include <rdkit/GraphMol/ChemReactions/ReactionUtils.h>
 #include <rdkit/GraphMol/Chirality.h>
 #include <rdkit/GraphMol/Conformer.h>
 #include <rdkit/GraphMol/Depictor/RDDepictor.h>
@@ -731,6 +732,10 @@ to_rdkit_reaction(const std::string& text, const Format format)
                     text,
                     (void (*)(const std::string&, RDKit::ChemicalReaction*)) &
                         RDKit::ReactionPickler::reactionFromPickle);
+            if (rxn) {
+                // Match the stereo initialization done by RXN/SMARTS parsers.
+                RDKit::updateProductsStereochem(rxn.get());
+            }
             break;
         case Format::SMILES:
         case Format::EXTENDED_SMILES:
