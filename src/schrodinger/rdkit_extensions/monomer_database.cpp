@@ -1050,14 +1050,7 @@ std::vector<std::string> MonomerDatabase::getDbFields() const
 opt_string_t MonomerDatabase::getMonomerSmiles(const std::string& monomer_id,
                                                ChainType polymer_type) const
 {
-    auto sql = get_monomer_query_sql(polymer_type, smiles_column);
-
-    auto smiles_getter = [](sqlite3_stmt* stmt) -> opt_string_t {
-        return std::make_optional(_sqlite3_column_cstring(stmt, 0));
-    };
-
-    return get_info_from_database(m_custom_monomers_db, m_core_monomers_db, sql,
-                                  smiles_getter, boost::trim_copy(monomer_id));
+    return getMonomerInfo(monomer_id, polymer_type).smiles;
 }
 
 std::optional<MonomerID>
@@ -1224,6 +1217,13 @@ MonomerDatabase::getMonomerDefinitions(bool include_core) const
 MonomerInfo MonomerDatabase::getMonomerInfo(const std::string& monomer_id,
                                             ChainType polymer_type) const
 {
+    const auto trimmed_id = boost::trim_copy(monomer_id);
+    const auto cache_key =
+        fmt::format("{}:{}", static_cast<int>(polymer_type), trimmed_id);
+    if (auto cached = m_monomer_info_cache->get(cache_key)) {
+        return *cached;
+    }
+
     // We don't want "SELECT *", as that would include the "ID" column,
     // which is meaningless and not part of the MonomerInfo schema.
     auto fields = fmt::format("{}", fmt::join(getDbFields(), ", "));
@@ -1234,20 +1234,23 @@ MonomerInfo MonomerDatabase::getMonomerInfo(const std::string& monomer_id,
         return read_monomer_info_row(stmt);
     };
 
-    if (auto ret = get_info_from_database(
-            m_custom_monomers_db, m_core_monomers_db, sql, monomer_info_getter,
-            boost::trim_copy(monomer_id));
+    if (auto ret =
+            get_info_from_database(m_custom_monomers_db, m_core_monomers_db,
+                                   sql, monomer_info_getter, trimmed_id);
         ret.has_value()) {
+        m_monomer_info_cache->put(cache_key, *ret);
         return *ret;
     }
 
     // if not found, return a MonomerInfo with just the type and symbol
     // set (symbol is trimmed). This combination of fields is what we
     // use to generate hashes, and each pair must be unique in the DB.
-    return MonomerInfo{
-        .symbol = boost::trim_copy(monomer_id),
+    MonomerInfo missing{
+        .symbol = trimmed_id,
         .polymer_type = toString(polymer_type),
     };
+    m_monomer_info_cache->put(cache_key, missing);
+    return missing;
 }
 
 MonomerInfo
@@ -1919,6 +1922,7 @@ MonomerDatabase::getComplexMonomerQueries() const
 
 void MonomerDatabase::onDatabaseChanged()
 {
+    m_monomer_info_cache.emplace(MONOMER_INFO_CACHE_SIZE);
     m_enumerated_core_smiles_cache.reset();
     m_monomer_smiles_signature_cache.clear();
     m_core_rgroup_smiles_cache.reset();
