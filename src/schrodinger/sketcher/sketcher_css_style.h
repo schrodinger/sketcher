@@ -31,6 +31,11 @@ const QString INFO_TEXT_COLOR{"#666666"};
 /// outline color
 const QString POPUP_TITLE_BAR_COLOR{"#666666"};
 
+/// The translucent haze drawn over a widget that is blocked by a modal dialog
+/// (black at 25% opacity)
+const QString MODAL_DIALOG_HAZE_STYLE{
+    "QWidget { background-color: rgba(0, 0, 0, 64); }"};
+
 const QString SKETCHER_WIDGET_STYLE{
     "schrodinger--sketcher--SketcherWidget { background-color: white; }"
     "schrodinger--sketcher--View { background: transparent; }"
