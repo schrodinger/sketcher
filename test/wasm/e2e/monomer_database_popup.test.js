@@ -22,6 +22,7 @@ import {
   widgetState,
 } from './e2e_helpers.js';
 import {
+  CORE_ANALOG_NAMES,
   MONOMER_DB_TABLE,
   chooseFilterItem,
   chooseFromMonomerDatabase,
@@ -34,6 +35,7 @@ import {
   loadDatabase,
   monomerDatabaseRow,
   monomerDatabaseSymbols,
+  monomerDatabaseSymbolsExceptCoreAnalogs,
   monomerDatabaseTable,
   openComboDropdown,
   openMonomerDatabase,
@@ -157,12 +159,14 @@ test('SKETCH-2827 / SKETCH-2929: a canvas click outside the popup dismisses it w
   expect((await waitAtoms(page, 1))[0].label).toBe('ac');
 });
 
-test('SKETCH-2827: with no database the table shows ac and am, and the Load Database link loads one', async ({
+test('SKETCH-2827: with no database the table shows ac, am and the core analogs, and the Load Database link loads one', async ({
   page,
 }) => {
   await openMonomerDatabase(page);
-  expect(await monomerDatabaseSymbols(page)).toEqual(['ac', 'am']);
-  expect(await matchCount(page)).toBe('2 matches');
+  expect(await monomerDatabaseSymbolsExceptCoreAnalogs(page)).toEqual(['ac', 'am']);
+  // SKETCH-2941: the core analogs, such as dA, are listed too
+  expect(await findMonomerDatabaseRow(page, 'dA')).toBeGreaterThanOrEqual(0);
+  expect(await matchCount(page)).toBe(`${2 + CORE_ANALOG_NAMES.size} matches`);
   expect((await monomerDatabaseTable(page)).headers).toEqual(['Symbol', 'Name', 'Type', 'Analog']);
 
   await setFilePickerResult(page, path.join(FIXTURES, 'mixed_monomers.json'));
@@ -178,7 +182,7 @@ test('SKETCH-2827: with no database the table shows ac and am, and the Load Data
   await openMonomerDatabase(page);
   expect((await widgetState(page, 'monomer_db_load_link')).text).toBe('Update Database...');
   // the AA page's default filter shows peptides and structures
-  expect(await monomerDatabaseSymbols(page)).toEqual([
+  expect(await monomerDatabaseSymbolsExceptCoreAnalogs(page)).toEqual([
     'ac',
     'Aib',
     'am',
@@ -230,7 +234,7 @@ test('SKETCH-2827: loading or updating closes the popup, which stays closed and 
   await openMonomerDatabase(page);
   expect(await searchText(page)).toBe('a');
   // only the core monomers have an "a" in their symbol or name
-  expect((await monomerDatabaseSymbols(page)).sort()).toEqual(['ac', 'am']);
+  expect((await monomerDatabaseSymbolsExceptCoreAnalogs(page)).sort()).toEqual(['ac', 'am']);
   expect((await monomerDatabaseTable(page)).headers).toEqual(['Symbol', 'Name', 'Type', 'Analog']);
   await closeMonomerDatabase(page);
 });
@@ -238,7 +242,7 @@ test('SKETCH-2827: loading or updating closes the popup, which stays closed and 
 test('SKETCH-2827: search narrows the table and updates the match count', async ({ page }) => {
   await loadDatabase(page, 'mixed_monomers.json');
   await openMonomerDatabase(page);
-  expect(await matchCount(page)).toBe('9 matches');
+  expect(await matchCount(page)).toBe(`${9 + CORE_ANALOG_NAMES.size} matches`);
   // a substring of a name, case-insensitively
   await searchMonomerDatabase(page, 'HYDROXY');
   expect(await monomerDatabaseSymbols(page)).toEqual(['Hyp']);
@@ -281,6 +285,31 @@ test('SKETCH-2827: a chosen monomer is drawn, labels the last-used button and is
   expect(await isMonomerDatabaseOpen(page)).toBe(false);
   await place(page);
   expect(await getExportedHelm(page)).toBe('PEPTIDE1{[dAla]}$$$$V2.0');
+});
+
+test('SKETCH-2941: a core analog is activated through its side bar button, not as the database monomer', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await chooseFromMonomerDatabase(page, 'Hyp');
+  expect((await lastUsed(page)).text).toBe('Hyp');
+
+  await chooseFromMonomerDatabase(page, 'dA', { close: false });
+  await expect.poll(async () => (await widgetState(page, 'ala_btn')).checked).toBe(true);
+  expect((await widgetState(page, 'ala_btn')).text).toBe('dA');
+  // the row stays selected, and the last-used button keeps its monomer
+  expect(await selectedSymbol(page)).toBe('dA');
+  expect((await lastUsed(page)).text).toBe('Hyp');
+  expect((await lastUsed(page)).checked).toBe(false);
+  await closeMonomerDatabase(page);
+  await place(page);
+  expect(await getExportedHelm(page)).toBe('PEPTIDE1{[dA]}$$$$V2.0');
+
+  // with a canvas selection, an analog mutates it
+  await selectAll(page);
+  await chooseFromMonomerDatabase(page, 'meA', { type: 'Peptide' });
+  await expect.poll(() => getExportedHelm(page)).toBe('PEPTIDE1{[meA]}$$$$V2.0');
+  expect((await lastUsed(page)).text).toBe('Hyp');
 });
 
 test('SKETCH-2827: a long symbol fades out on the last-used button', async ({ page }) => {
@@ -649,7 +678,7 @@ test('SKETCH-2827: polymer types are toggled in a dropdown nested in two popups,
     bold: false,
   });
   expect(await filtersApplied(page)).toBe('No filters applied');
-  expect(await matchCount(page)).toBe('11 matches');
+  expect(await matchCount(page)).toBe(`${11 + CORE_ANALOG_NAMES.size} matches`);
 
   // nucleic acids only
   await setPolymerTypeChecked(page, 'Peptide', false);
@@ -757,7 +786,8 @@ test('SKETCH-2827: Backbone and an analog survive checking and unchecking Nuclei
   await closePolymerTypeDropdown(page);
   await chooseFilterItem(page, 'monomer_type_combo', 'Backbone');
   await chooseFilterItem(page, 'natural_analog_combo', 'A');
-  expect(await monomerDatabaseSymbols(page)).toEqual(['dAla']);
+  // dA and meA are core analogs
+  expect(await monomerDatabaseSymbols(page)).toEqual(['dA', 'dAla', 'meA']);
   expect(await filtersApplied(page)).toBe('3 filters applied');
 
   // checking Nucleic acid disables both combos, which show Any and Any or None
@@ -773,7 +803,7 @@ test('SKETCH-2827: Backbone and an analog survive checking and unchecking Nuclei
     bold: false,
   });
   expect(await filtersApplied(page)).toBe('1 filter applied');
-  expect(await matchCount(page)).toBe('9 matches');
+  expect(await matchCount(page)).toBe(`${9 + CORE_ANALOG_NAMES.size} matches`);
 
   // unchecking it restores them
   await setPolymerTypeChecked(page, 'Nucleic acid', false);
@@ -787,7 +817,7 @@ test('SKETCH-2827: Backbone and an analog survive checking and unchecking Nuclei
     enabled: true,
     bold: true,
   });
-  expect(await monomerDatabaseSymbols(page)).toEqual(['dAla']);
+  expect(await monomerDatabaseSymbols(page)).toEqual(['dA', 'dAla', 'meA']);
 
   // checking Nucleic acid and then unchecking Peptide forgets both
   await setPolymerTypeChecked(page, 'Nucleic acid', true);
@@ -943,7 +973,8 @@ test('SKETCH-2827: choosing an RNA row on the amino acid page switches pages, an
   await closeMonomerDatabaseFilter(page);
   const before = await requireRect(page, 'widget:monomer_db_popup');
 
-  await chooseFromMonomerDatabase(page, 'meA', { close: false });
+  // the core peptide meA is listed too
+  await chooseFromMonomerDatabase(page, 'meA', { close: false, type: 'Nucleic acid' });
   await expect
     .poll(async () => (await widgetState(page, 'nucleic_monomer_btn')).checked)
     .toBe(true);
@@ -978,10 +1009,13 @@ test('SKETCH-2827: with a canvas selection, browsing to an RNA row keeps the pag
     await closePolymerTypeDropdown(page);
     await closeMonomerDatabaseFilter(page);
     await searchMonomerDatabase(page, 'meA');
-    // moving the focus to the table makes meA current
+    // Moving the focus to the table makes the first row current, which is the
+    // RNA meA. (The core peptide meA sorts after it.)
     await tabFromSearchToMonomerDatabaseTable(page);
     const table = await monomerDatabaseTable(page);
-    expect((await monomerDatabaseRow(page, table.currentRow)).cells[0]).toBe('meA');
+    const { cells } = await monomerDatabaseRow(page, table.currentRow);
+    expect(cells[0]).toBe('meA');
+    expect(cells).toContain('Nucleic acid');
     expect((await widgetState(page, 'amino_monomer_btn')).checked).toBe(true);
 
     await page.keyboard.press('Enter');

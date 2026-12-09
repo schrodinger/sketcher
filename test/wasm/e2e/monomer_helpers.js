@@ -203,6 +203,73 @@ export async function monomerDatabaseSymbols(page) {
 }
 
 /**
+ * The core database's non-native peptide analogs (the analogs in the side
+ * bar's long-press palettes, such as dA and meA), which the Monomer Database
+ * table lists along with any custom monomers, keyed by symbol, with their
+ * names
+ */
+export const CORE_ANALOG_NAMES = new Map([
+  ['O', 'Pyrrolysine'],
+  ['U', 'Selenocysteine'],
+  ['dA', 'D-Alanine'],
+  ['dC', 'D-Cysteine'],
+  ['dD', 'D-Aspartic acid'],
+  ['dE', 'D-Glutamic acid'],
+  ['dF', 'D-Phenylalanine'],
+  ['dH', 'D-Histidine'],
+  ['dI', 'D-Isoleucine'],
+  ['dK', 'D-Lysine'],
+  ['dL', 'D-Leucine'],
+  ['dM', 'D-Methionine'],
+  ['dN', 'D-Asparagine'],
+  ['dP', 'D-Proline'],
+  ['dQ', 'D-Glutamine'],
+  ['dR', 'D-Arginine'],
+  ['dS', 'D-Serine'],
+  ['dT', 'D-Threonine'],
+  ['dV', 'D-Valine'],
+  ['dW', 'D-Tryptophan'],
+  ['dY', 'D-Tyrosine'],
+  ['meA', 'N-Methyl-L-Alanine'],
+  ['meC', 'N-Methyl-Cysteine'],
+  ['meD', 'N-Methyl-L-Aspartic acid'],
+  ['meE', 'N-Methyl-L-Glutamic acid'],
+  ['meF', 'N-Methyl-Phenylalanine'],
+  ['meG', 'Sarcosine (N-Methyl-Glycine)'],
+  ['meH', 'N-Methyl-L-Histidine'],
+  ['meI', 'N-Methyl-Isoleucine'],
+  ['meK', 'N-Methyl-Lysine'],
+  ['meL', 'N-Methyl-Leucine'],
+  ['meM', 'N-Methyl-Methionine'],
+  ['meN', 'N-Methyl-Asparagine'],
+  ['meQ', 'N-2-Methyl-L-Glutamine'],
+  ['meR', 'N-2-Methyl-L-Arginine'],
+  ['meS', 'N-Methyl-L-Serine'],
+  ['meT', 'N-Methyl-L-Threonine'],
+  ['meV', 'N-Methyl-Valine'],
+  ['meW', 'N-Methyl-L-Tryptophan'],
+  ['meY', 'N-Methyl-L-Tyrosine'],
+]);
+
+/**
+ * Return the symbols in the open popup's table, in display order, except for
+ * the rows that show a core analog (see CORE_ANALOG_NAMES). A custom monomer
+ * with a core analog's symbol, such as an RNA meA, is kept, since its name
+ * differs.
+ */
+export async function monomerDatabaseSymbolsExceptCoreAnalogs(page) {
+  const { rowCount } = await monomerDatabaseTable(page);
+  const symbols = [];
+  for (let row = 0; row < rowCount; row += 1) {
+    const [symbol, name] = (await monomerDatabaseRow(page, row)).cells;
+    if (CORE_ANALOG_NAMES.get(symbol) !== name) {
+      symbols.push(symbol);
+    }
+  }
+  return symbols;
+}
+
+/**
  * Return the row of the open popup's table that shows the given symbol, and
  * the given Type text ("Peptide", "Nucleic acid" or "Structure") if any, or -1
  */

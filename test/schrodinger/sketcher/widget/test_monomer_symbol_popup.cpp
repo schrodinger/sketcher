@@ -6,6 +6,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <QToolButton>
+
 #include "../test_common.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
@@ -35,10 +37,12 @@ BOOST_AUTO_TEST_CASE(test_standard_only)
     BOOST_TEST(popup.getSymbolForId(1).isEmpty());
     BOOST_TEST(popup.isEmpty());
 
-    popup.updateFromDatabase({{MonomerDbPolymerType::PEPTIDE, "C"},
-                              {MonomerDbPolymerType::NUCLEIC_ACID, "A"}});
+    popup.updateFromDatabase(
+        {{{MonomerDbPolymerType::PEPTIDE, "C"}, {"pC"}},
+         {{MonomerDbPolymerType::NUCLEIC_ACID, "A"}, {"rA"}}});
     BOOST_TEST(popup.isEmpty());
-    popup.updateFromDatabase({{MonomerDbPolymerType::NUCLEIC_ACID, "C"}});
+    popup.updateFromDatabase(
+        {{{MonomerDbPolymerType::NUCLEIC_ACID, "C"}, {"rC"}}});
     BOOST_TEST(!popup.isEmpty());
     popup.updateFromDatabase({});
     BOOST_TEST(popup.isEmpty());
@@ -57,6 +61,44 @@ BOOST_AUTO_TEST_CASE(test_with_analogs)
     BOOST_TEST(popup.getSymbolForId(2).toStdString() == "hC");
     BOOST_TEST(popup.getSymbolForId(99).isEmpty());
     BOOST_TEST(!popup.isEmpty());
+
+    using rdkit_extensions::ChainType;
+    using rdkit_extensions::MonomerID;
+    BOOST_TEST((popup.getIdForMonomer(MonomerID{"C", ChainType::RNA}) == 0));
+    BOOST_TEST((popup.getIdForMonomer(MonomerID{"hC", ChainType::RNA}) == 2));
+    // the chain type must match too
+    BOOST_TEST(!popup.getIdForMonomer(MonomerID{"hC", ChainType::PEPTIDE})
+                    .has_value());
+    BOOST_TEST(
+        !popup.getIdForMonomer(MonomerID{"A", ChainType::RNA}).has_value());
+}
+
+/**
+ * The Monomer Database entry is only shown if the table has a monomer with the
+ * popup's natural analog that isn't one of the popup's own monomers
+ */
+BOOST_AUTO_TEST_CASE(test_monomer_db_entry_skips_popup_monomers)
+{
+    MonomerSymbolPopup popup(MonomerToolType::AMINO_ACID, "A", {"dA", "meA"});
+    auto* entry = popup.findChild<QToolButton*>("analog_monomer_db_btn");
+    BOOST_REQUIRE(entry != nullptr);
+    const PolymerTypeAndNaturalAnalog key{MonomerDbPolymerType::PEPTIDE, "A"};
+
+    // the table's monomers with the natural analog A are all in the popup
+    popup.updateFromDatabase({{key, {"dA", "meA"}}});
+    BOOST_TEST(entry->isHidden());
+    // a monomer with the same symbol but a different polymer type doesn't
+    // count as one of the popup's monomers, but it has a different key
+    popup.updateFromDatabase(
+        {{key, {"dA"}}, {{MonomerDbPolymerType::NUCLEIC_ACID, "A"}, {"rA"}}});
+    BOOST_TEST(entry->isHidden());
+    // a monomer that isn't in the popup shows the entry
+    popup.updateFromDatabase({{key, {"dA", "meA", "testAA"}}});
+    BOOST_TEST(!entry->isHidden());
+    popup.updateFromDatabase({{key, {""}}});
+    BOOST_TEST(!entry->isHidden());
+    popup.updateFromDatabase({{key, {"dA"}}});
+    BOOST_TEST(entry->isHidden());
 }
 
 /**

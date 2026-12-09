@@ -13,6 +13,7 @@
 #include "schrodinger/sketcher/widget/abstract_draw_tool_widget.h"
 
 class QAbstractButton;
+class QVariant;
 class QWidget;
 
 namespace Ui
@@ -33,6 +34,8 @@ namespace sketcher
 {
 
 enum class AminoAcidTool;
+enum class DrawTool;
+enum class ModelKey;
 enum class MonomerToolType;
 enum class NucleicAcidTool;
 class CustomNucleotidePopup;
@@ -79,6 +82,25 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void activateMonomerDbMonomer(
         const rdkit_extensions::MonomerID& monomer,
         std::optional<MonomerToolType> chem_page = std::nullopt);
+
+    /**
+     * If the given monomer is listed in a standard monomer button's long-press
+     * popup (e.g. dA in the A button's popup), activate it through that
+     * button, or use it to mutate the canvas selection, as if the user had
+     * chosen it from that popup. The side-bar page switches to the button's
+     * page, and the button's tool and monomer (e.g. AMINO_ACID_TOOL and
+     * AMINO_ACID_SYMBOL) are set to the monomer.
+     *  - Without a canvas selection, the button's tool becomes the active draw
+     *    tool, so the button is checked and shows the monomer.
+     *  - With a canvas selection, the selected monomers of a matching type are
+     *    mutated, and the draw tool is left unchanged.
+     * Either way, the page's last-used database monomer is left alone.
+     *
+     * @param monomer The monomer to activate
+     * @return Whether the monomer is listed in a popup. If not, nothing
+     * happens.
+     */
+    bool activatePopupMonomer(const rdkit_extensions::MonomerID& monomer);
 
     /**
      * Set whether the Monomer Database popup's Load Database... (or Update
@@ -161,6 +183,16 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void onMonomerDbLastUsedButtonClicked();
 
     /**
+     * Respond to the user choosing a monomer from the Monomer Database popup.
+     * A monomer that's listed in a standard monomer button's long-press popup,
+     * such as dA, is activated through that button (see
+     * activatePopupMonomer()). Any other monomer is activated as a database
+     * monomer (see activateMonomerDbMonomer()).
+     */
+    void
+    onMonomerDatabaseMonomerChosen(const rdkit_extensions::MonomerID& monomer);
+
+    /**
      * @return The Monomer Database popup, which is created the first time
      * this is called
      */
@@ -172,6 +204,20 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void onConnectionButtonClicked(int button_id);
 
   private:
+    /**
+     * Switch to the given page and set the given model values. Without a
+     * canvas selection, this also activates the given draw tool. With a canvas
+     * selection, the draw tool is left unchanged, and pinging the given values
+     * is expected to mutate the selection.
+     * @param page The side-bar page to switch to
+     * @param draw_tool The draw tool to activate if there's no canvas
+     * selection
+     * @param values The model values that specify the monomer. Note that
+     * setting them also pings them.
+     */
+    void activateMonomer(MonomerToolType page, DrawTool draw_tool,
+                         std::unordered_map<ModelKey, QVariant> values);
+
     boost::signals2::scoped_connection m_database_connection;
     MonomerDatabasePopup* m_monomer_db_popup = nullptr;
     bool m_load_monomer_database_visible = true;

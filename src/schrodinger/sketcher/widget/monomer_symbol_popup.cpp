@@ -1,5 +1,7 @@
 #include "schrodinger/sketcher/widget/monomer_symbol_popup.h"
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QButtonGroup>
 #include <QFont>
@@ -160,14 +162,32 @@ QString MonomerSymbolPopup::getSymbolForId(int id) const
     return QString::fromStdString(it->second.symbol);
 }
 
+std::optional<int> MonomerSymbolPopup::getIdForMonomer(
+    const rdkit_extensions::MonomerID& monomer) const
+{
+    for (const auto& [id, popup_monomer] : m_id_to_monomer) {
+        if (popup_monomer == monomer) {
+            return id;
+        }
+    }
+    return std::nullopt;
+}
+
 void MonomerSymbolPopup::updateFromDatabase(
-    const std::set<PolymerTypeAndNaturalAnalog>& table_natural_analogs)
+    const SymbolsByNaturalAnalog& table_symbols)
 {
     updateToolTips();
     // This is equivalent to checking whether getMonomerDatabaseFilter()
-    // matches any of the table's monomers
-    const bool show_monomer_db_button = table_natural_analogs.contains(
-        {get_page_settings(m_page).polymer_type, m_natural_analog});
+    // matches any of the table's monomers that aren't in this popup
+    const auto& settings = get_page_settings(m_page);
+    auto symbols_it =
+        table_symbols.find({settings.polymer_type, m_natural_analog});
+    const bool show_monomer_db_button =
+        symbols_it != table_symbols.end() &&
+        std::ranges::any_of(symbols_it->second, [this, &settings](
+                                                    const auto& symbol) {
+            return !getIdForMonomer({symbol, settings.chain_type}).has_value();
+        });
     if (show_monomer_db_button == m_monomer_db_button->isHidden()) {
         m_monomer_db_button->setHidden(!show_monomer_db_button);
         if (isVisible()) {
@@ -231,12 +251,9 @@ int MonomerSymbolPopup::getButtonIDToCheck()
         model->getDrawTool() != DrawTool::MONOMER) {
         return -1;
     }
-    // Note that a database monomer is never in a popup: the popups contain core
-    // monomers with natural analogs, and the Monomer Database popup's table
-    // contains none of those. The table also excludes any custom monomer that
-    // shadows one of them (i.e. has the same symbol and polymer type), so a
-    // database monomer never has the same MonomerID as a popup's monomer (see
-    // get_monomer_database_table_monomers()).
+    // Note that the Monomer Database popup's table lists the non-native analogs
+    // in the popups, but choosing one from the table activates it through its
+    // button, so it never becomes the active database monomer
     QString symbol;
     if (m_page == MonomerToolType::AMINO_ACID) {
         symbol = model->getValueString(ModelKey::AMINO_ACID_SYMBOL);
@@ -245,14 +262,9 @@ int MonomerSymbolPopup::getButtonIDToCheck()
                      .value<NucleicAcidMutation>()
                      .symbol;
     }
-    const rdkit_extensions::MonomerID selection{
-        symbol.toStdString(), get_page_settings(m_page).chain_type};
-    for (const auto& [id, monomer] : m_id_to_monomer) {
-        if (monomer == selection) {
-            return id;
-        }
-    }
-    return -1;
+    return getIdForMonomer(
+               {symbol.toStdString(), get_page_settings(m_page).chain_type})
+        .value_or(-1);
 }
 
 } // namespace sketcher

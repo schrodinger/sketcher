@@ -13,6 +13,7 @@
 #include "schrodinger/rdkit_extensions/constants.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
+#include "schrodinger/sketcher/rdkit/monomer_analog.h"
 
 using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::MonomerInfo;
@@ -499,20 +500,21 @@ make_natural_analog_filter(MonomerDbPolymerType polymer_type,
     return filter;
 }
 
-std::set<PolymerTypeAndNaturalAnalog>
-get_polymer_types_and_natural_analogs(const std::vector<MonomerInfo>& monomers)
+SymbolsByNaturalAnalog
+get_symbols_by_natural_analog(const std::vector<MonomerInfo>& monomers)
 {
     // This mirrors MonomerDatabaseFilter::matches() for a SPECIFIC natural
     // analog filter on a single polymer type
-    std::set<PolymerTypeAndNaturalAnalog> analogs;
+    SymbolsByNaturalAnalog symbols;
     for (const auto& info : monomers) {
         auto polymer_type = get_monomer_db_polymer_type(info);
         if (polymer_type != MonomerDbPolymerType::NONE &&
             !has_no_natural_analog(info, polymer_type)) {
-            analogs.emplace(polymer_type, *info.natural_analog);
+            symbols[{polymer_type, *info.natural_analog}].insert(
+                info.symbol.value_or(""));
         }
     }
-    return analogs;
+    return symbols;
 }
 
 /**
@@ -598,27 +600,45 @@ static ShadowingKey get_shadowing_key(const MonomerInfo& info)
     return {info.symbol.value_or(""), info.polymer_type.value_or("")};
 }
 
+bool is_native_monomer(const MonomerInfo& info)
+{
+    auto polymer_type = get_monomer_db_polymer_type(info);
+    if (polymer_type != MonomerDbPolymerType::PEPTIDE &&
+        polymer_type != MonomerDbPolymerType::NUCLEIC_ACID) {
+        return false;
+    }
+    if (has_no_natural_analog(info, polymer_type)) {
+        return false;
+    }
+    // DNA monomers use ChainType::RNA
+    auto chain_type = polymer_type == MonomerDbPolymerType::PEPTIDE
+                          ? ChainType::PEPTIDE
+                          : ChainType::RNA;
+    return *info.natural_analog ==
+           get_natural_analog_for_button(info.symbol.value_or(""), chain_type);
+}
+
 std::vector<MonomerInfo> get_monomer_database_table_monomers(
     std::vector<MonomerInfo> custom_monomers,
     const std::vector<MonomerInfo>& core_monomers)
 {
-    std::set<ShadowingKey> core_keys_with_analog;
+    std::set<ShadowingKey> native_core_keys;
     for (const auto& info : core_monomers) {
-        if (!has_no_natural_analog(info)) {
-            core_keys_with_analog.insert(get_shadowing_key(info));
+        if (is_native_monomer(info)) {
+            native_core_keys.insert(get_shadowing_key(info));
         }
     }
     std::vector<MonomerInfo> table_monomers;
     std::set<ShadowingKey> custom_keys;
     for (auto& info : custom_monomers) {
         auto key = get_shadowing_key(info);
-        if (!core_keys_with_analog.contains(key)) {
+        if (!native_core_keys.contains(key)) {
             table_monomers.push_back(std::move(info));
         }
         custom_keys.insert(std::move(key));
     }
     for (const auto& info : core_monomers) {
-        if (has_no_natural_analog(info) &&
+        if (!is_native_monomer(info) &&
             !custom_keys.contains(get_shadowing_key(info))) {
             table_monomers.push_back(info);
         }

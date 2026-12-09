@@ -131,6 +131,54 @@ BOOST_AUTO_TEST_CASE(test_get_monomer_db_polymer_type)
     BOOST_TEST(get_polymer_type_display_text(PolymerType::NONE) == "");
 }
 
+/**
+ * A monomer is native if it's the standard monomer of a side bar button, i.e.
+ * its natural analog is its own symbol, or R for the nucleic acid sugar dR
+ */
+BOOST_AUTO_TEST_CASE(test_is_native_monomer)
+{
+    for (const auto& info : {
+             make_monomer("A", "PEPTIDE", "A"),
+             make_monomer("R", "PEPTIDE", "R"),
+             make_monomer("A", "RNA", "A"),
+             make_monomer("R", "RNA", "R"),
+             make_monomer("P", "RNA", "P"),
+             // the dR button's monomers have the natural analog R
+             make_monomer("dR", "RNA", "R"),
+         }) {
+        BOOST_TEST_CONTEXT(get_symbols({info}).front())
+        {
+            BOOST_TEST(is_native_monomer(info));
+        }
+    }
+    for (const auto& info : {
+             // analogs
+             make_monomer("dA", "PEPTIDE", "A"),
+             make_monomer("U", "PEPTIDE", "C"),
+             make_monomer("5mC", "RNA", "C"),
+             // dR is D-arginine for peptides, which is an analog
+             make_monomer("dR", "PEPTIDE", "R"),
+             // the analog doesn't match the button's
+             make_monomer("dR", "RNA", "dR"),
+             make_monomer("A", "PEPTIDE", "C"),
+             // unknown residues have no natural analog
+             make_monomer("X", "PEPTIDE", "X"),
+             make_monomer("N", "RNA", "N"),
+             make_monomer("A", "PEPTIDE", ""),
+             make_monomer("A", "PEPTIDE"),
+             // CHEM monomers and invalid polymer types are never native
+             make_monomer("A", "CHEM", "A"),
+             make_monomer("A", "BOGUS", "A"),
+             make_monomer("A", std::nullopt, "A"),
+             make_monomer(std::nullopt, "PEPTIDE", "A"),
+         }) {
+        BOOST_TEST_CONTEXT(get_symbols({info}).front())
+        {
+            BOOST_TEST(!is_native_monomer(info));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_get_monomer_database_table_monomers)
 {
     std::vector<MonomerInfo> custom{
@@ -141,77 +189,101 @@ BOOST_AUTO_TEST_CASE(test_get_monomer_database_table_monomers)
         make_monomer("ac", "PEPTIDE", "C", std::nullopt, "custom ac"),
         // doesn't replace the core "am" because the polymer type differs
         make_monomer("am", "RNA", "A"),
-        // excluded because it shadows the core "A", which has a natural
-        // analog
+        // excluded because it shadows the core "A", which is native
         make_monomer("A", "PEPTIDE", "A", std::nullopt, "custom A"),
-        // excluded because it shadows the core "rX", which has a natural
-        // analog, even though this custom monomer doesn't have one
-        make_monomer("rX", "RNA", "N"),
-        // included because the core "R" with a natural analog is RNA, so this
-        // doesn't shadow it
+        // excluded because it shadows the core "dR", which is native, even
+        // though this custom monomer doesn't have a natural analog
+        make_monomer("dR", "RNA", "N"),
+        // replaces the core "meA", which is a non-native analog, even though
+        // its natural analog differs
+        make_monomer("meA", "PEPTIDE", "G", std::nullopt, "custom meA"),
+        // included because the native core "R" is RNA, so this doesn't shadow
+        // it
         make_monomer("R", "PEPTIDE", "R"),
     };
     std::vector<MonomerInfo> core{
         make_monomer("A", "PEPTIDE", "A"),
+        make_monomer("meA", "PEPTIDE", "A", std::nullopt, "core meA"),
+        make_monomer("dA", "PEPTIDE", "A"),
         make_monomer("ac", "PEPTIDE", "X", std::nullopt, "core ac"),
         make_monomer("am", "PEPTIDE", "X"),
         make_monomer("noAnalog", "PEPTIDE", ""),
         make_monomer("missingAnalog", "PEPTIDE"),
-        // N is asparagine for peptides, so this has a natural analog
+        // N is asparagine for peptides, so this is a non-native analog
         make_monomer("dN", "PEPTIDE", "N"),
         make_monomer("N", "RNA", "N"),
-        // X is a natural analog for nucleic acids, so this isn't excluded
-        // as "None"
+        // X isn't the unknown residue for nucleic acids, so this is a
+        // non-native analog
         make_monomer("rX", "RNA", "X"),
         make_monomer("R", "RNA", "R"),
+        make_monomer("dR", "RNA", "R"),
+        // D-arginine is a non-native analog
+        make_monomer("dR", "PEPTIDE", "R"),
         make_monomer("coreChem", "CHEM", "R"),
     };
 
     auto table_monomers = get_monomer_database_table_monomers(custom, core);
     std::vector<std::string> expected{
-        "dC/PEPTIDE", "5mC/RNA",          "Eth/CHEM",
-        "ac/PEPTIDE", "am/RNA",           "R/PEPTIDE",
-        "am/PEPTIDE", "noAnalog/PEPTIDE", "missingAnalog/PEPTIDE",
-        "N/RNA",      "coreChem/CHEM",
+        "dC/PEPTIDE",
+        "5mC/RNA",
+        "Eth/CHEM",
+        "ac/PEPTIDE",
+        "am/RNA",
+        "meA/PEPTIDE",
+        "R/PEPTIDE",
+        "dA/PEPTIDE",
+        "am/PEPTIDE",
+        "noAnalog/PEPTIDE",
+        "missingAnalog/PEPTIDE",
+        "dN/PEPTIDE",
+        "N/RNA",
+        "rX/RNA",
+        "dR/PEPTIDE",
+        "coreChem/CHEM",
     };
     BOOST_TEST(get_symbols(table_monomers) == expected,
                boost::test_tools::per_element());
-    // the custom "ac" is kept, not the core one
+    // the custom "ac" and "meA" are kept, not the core ones
     BOOST_TEST(table_monomers[3].name.value_or("") == "custom ac");
+    BOOST_TEST(table_monomers[5].name.value_or("") == "custom meA");
 
-    // with only the shadowing custom monomers, the table is the same as with
-    // no custom monomers
+    // with only the custom monomers that shadow native core monomers, the
+    // table is the same as with no custom monomers
     std::vector<MonomerInfo> shadowing_custom{
         make_monomer("A", "PEPTIDE", "A"),
-        make_monomer("rX", "RNA", "N"),
+        make_monomer("dR", "RNA", "N"),
     };
-    auto core_only_expected = std::vector<std::string>{"ac/PEPTIDE",
-                                                       "am/PEPTIDE",
-                                                       "noAnalog/PEPTIDE",
-                                                       "missingAnalog/PEPTIDE",
-                                                       "N/RNA",
-                                                       "coreChem/CHEM"};
+    auto core_only_expected =
+        std::vector<std::string>{"meA/PEPTIDE",      "dA/PEPTIDE",
+                                 "ac/PEPTIDE",       "am/PEPTIDE",
+                                 "noAnalog/PEPTIDE", "missingAnalog/PEPTIDE",
+                                 "dN/PEPTIDE",       "N/RNA",
+                                 "rX/RNA",           "dR/PEPTIDE",
+                                 "coreChem/CHEM"};
     table_monomers =
         get_monomer_database_table_monomers(shadowing_custom, core);
     BOOST_TEST(get_symbols(table_monomers) == core_only_expected,
                boost::test_tools::per_element());
 
-    // with no custom monomers, only the core monomers with no natural analog
-    // are included
+    // with no custom monomers, all of the core monomers except the native
+    // ones are included
     table_monomers = get_monomer_database_table_monomers({}, core);
     BOOST_TEST(get_symbols(table_monomers) == core_only_expected,
                boost::test_tools::per_element());
 }
 
 /**
- * get_polymer_types_and_natural_analogs() must agree with the natural analog
- * filters that the long-press monomer popups use, for each monomer and for the
- * whole list
+ * get_symbols_by_natural_analog() must agree with the natural analog filters
+ * that the long-press monomer popups use, for each monomer and for the whole
+ * list
  */
-BOOST_AUTO_TEST_CASE(test_get_polymer_types_and_natural_analogs)
+BOOST_AUTO_TEST_CASE(test_get_symbols_by_natural_analog)
 {
     std::vector<MonomerInfo> monomers{
         make_monomer("pA", "PEPTIDE", "A"),
+        make_monomer("dA", "PEPTIDE", "A"),
+        // a missing symbol is grouped as an empty string
+        make_monomer(std::nullopt, "PEPTIDE", "A"),
         // X is the unknown amino acid, so this has no natural analog
         make_monomer("pX", "PEPTIDE", "X"),
         // N is asparagine for peptides, so this has a natural analog
@@ -230,15 +302,15 @@ BOOST_AUTO_TEST_CASE(test_get_polymer_types_and_natural_analogs)
         make_monomer("noType", std::nullopt, "C"),
     };
 
-    auto analogs = get_polymer_types_and_natural_analogs(monomers);
-    std::set<PolymerTypeAndNaturalAnalog> expected{
-        {PEPTIDE, "A"},
-        {PEPTIDE, "N"},
-        {NUCLEIC_ACID, "R"},
-        {NUCLEIC_ACID, "X"},
+    auto symbols = get_symbols_by_natural_analog(monomers);
+    SymbolsByNaturalAnalog expected{
+        {{PEPTIDE, "A"}, {"pA", "dA", ""}},
+        {{PEPTIDE, "N"}, {"dN"}},
+        {{NUCLEIC_ACID, "R"}, {"sR"}},
+        {{NUCLEIC_ACID, "X"}, {"rX"}},
     };
-    BOOST_TEST((analogs == expected));
-    BOOST_TEST(get_polymer_types_and_natural_analogs({}).empty());
+    BOOST_TEST((symbols == expected));
+    BOOST_TEST(get_symbols_by_natural_analog({}).empty());
 
     for (auto polymer_type : {PEPTIDE, NUCLEIC_ACID}) {
         for (const auto& analog :
@@ -249,16 +321,23 @@ BOOST_AUTO_TEST_CASE(test_get_polymer_types_and_natural_analogs)
                 auto filter = make_natural_analog_filter(
                     polymer_type, NaturalAnalogFilter::SPECIFIC, analog);
                 const PolymerTypeAndNaturalAnalog key{polymer_type, analog};
-                BOOST_TEST(
-                    analogs.contains(key) ==
-                    std::ranges::any_of(monomers, [&filter](const auto& info) {
-                        return filter.matches(info);
-                    }));
+                std::set<std::string> matching_symbols;
+                for (const auto& info : monomers) {
+                    if (filter.matches(info)) {
+                        matching_symbols.insert(info.symbol.value_or(""));
+                    }
+                }
+                BOOST_TEST(symbols.contains(key) == !matching_symbols.empty());
+                if (symbols.contains(key)) {
+                    BOOST_TEST(symbols.at(key) == matching_symbols,
+                               boost::test_tools::per_element());
+                }
                 for (const auto& info : monomers) {
                     BOOST_TEST_CONTEXT("symbol=" << info.symbol.value_or(""))
                     {
-                        BOOST_TEST(get_polymer_types_and_natural_analogs({info})
-                                       .contains(key) == filter.matches(info));
+                        BOOST_TEST(
+                            get_symbols_by_natural_analog({info}).contains(
+                                key) == filter.matches(info));
                     }
                 }
             }

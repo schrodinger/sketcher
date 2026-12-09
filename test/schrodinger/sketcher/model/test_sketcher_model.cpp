@@ -7,6 +7,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "../test_common.h"
+#include "schrodinger/sketcher/model/monomer_database_filter.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -587,33 +588,34 @@ BOOST_AUTO_TEST_CASE(monomer_db_repair_keeps_standard_tool)
 }
 
 /**
- * A core monomer that has a natural analog is never in the Monomer Database
- * table, even while a custom monomer overrides it, so a page's last-used
- * database monomer holding it is cleared on the next database change even
- * though the monomer can still be drawn. The core monomer's natural analog is
- * what matters, so this holds even if the override has no natural analog.
+ * A native core monomer (one with its own side bar button) is never in the
+ * Monomer Database table, even while a custom monomer overrides it, so a page's
+ * last-used database monomer holding it is cleared on the next database change
+ * even though the monomer can still be drawn. Whether the core monomer is
+ * native is what matters, so this holds even if the override has no natural
+ * analog.
  */
 BOOST_AUTO_TEST_CASE(monomer_db_repair_shadowed_core_monomer)
 {
     ResetDatabase reset_database;
     auto& db = rdkit_extensions::MonomerDatabase::instance();
     db.resetMonomerDefinitions();
-    const rdkit_extensions::MonomerID meg{"meG",
+    const rdkit_extensions::MonomerID gly{"G",
                                           rdkit_extensions::ChainType::PEPTIDE};
-    auto core_meg = db.getMonomerInfo(meg.symbol, meg.chain_type);
-    BOOST_REQUIRE(core_meg.natural_analog == std::string("G"));
+    BOOST_REQUIRE(
+        is_native_monomer(db.getMonomerInfo(gly.symbol, gly.chain_type)));
     SketcherModel model;
-    activate_db_monomer(model, MonomerToolType::AMINO_ACID, meg);
+    activate_db_monomer(model, MonomerToolType::AMINO_ACID, gly);
 
     auto result = db.loadMonomersFromJson(
-        R"([{"symbol":"meG","polymer_type":"PEPTIDE","natural_analog":"X",
-             "smiles":"CC","name":"Custom meG","monomer_type":"backbone",
+        R"([{"symbol":"G","polymer_type":"PEPTIDE","natural_analog":"X",
+             "smiles":"CC","name":"Custom G","monomer_type":"backbone",
              "author":"test"}])");
     BOOST_REQUIRE(result.second.empty());
     // the override is drawable...
     BOOST_TEST(
-        db.getMonomerInfo(meg.symbol, meg.chain_type).name.value_or("") ==
-        "Custom meG");
+        db.getMonomerInfo(gly.symbol, gly.chain_type).name.value_or("") ==
+        "Custom G");
     // ...but isn't in the table
     BOOST_TEST(model.getMonomerDbMonomer().symbol.empty());
     BOOST_CHECK(model.getAminoAcidTool() == AminoAcidTool::ALA);

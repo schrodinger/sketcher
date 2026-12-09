@@ -17,6 +17,7 @@
 
 #include <rdkit/GraphMol/RWMol.h>
 
+#include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/sketcher/dialog/custom_title_bar.h"
 #include "schrodinger/sketcher/dialog/file_import_export.h"
 #include "schrodinger/sketcher/image_generation.h"
@@ -261,15 +262,51 @@ void MonomerDatabasePopup::updateTableRows()
     syncSelectionToModel();
 }
 
-std::optional<int> MonomerDatabasePopup::getModelSelectedRow() const
+/**
+ * @return The monomer that the model's active draw tool draws on the current
+ * side bar page: the page's database monomer, or the standard monomer button's
+ * monomer (e.g. dA when the A button shows dA). Returns nullopt for any other
+ * draw tool, including the full nucleotide tools.
+ */
+static std::optional<rdkit_extensions::MonomerID>
+get_active_monomer(const SketcherModel& model)
 {
-    if (m_model->getDrawTool() != DrawTool::MONOMER_DB_MONOMER ||
-        m_model->hasActiveSelection()) {
+    switch (model.getDrawTool()) {
+        case DrawTool::MONOMER_DB_MONOMER:
+            return model.getMonomerDbMonomer();
+        case DrawTool::MONOMER:
+            break;
+        default:
+            return std::nullopt;
+    }
+    if (model.getMonomerToolType() == MonomerToolType::AMINO_ACID) {
+        return rdkit_extensions::MonomerID{
+            model.getValueString(ModelKey::AMINO_ACID_SYMBOL).toStdString(),
+            rdkit_extensions::ChainType::PEPTIDE};
+    }
+    if (!NUCLEIC_ACID_TOOL_TO_RES_NAME.contains(model.getNucleicAcidTool())) {
         return std::nullopt;
     }
-    // A monomer that isn't in the table (e.g. because the database changed and
-    // the model hasn't been updated yet) selects nothing
-    return m_table_model->getRow(m_model->getMonomerDbMonomer());
+    return rdkit_extensions::MonomerID{
+        model.getValue(ModelKey::NUCLEIC_ACID_SYMBOL)
+            .value<NucleicAcidMutation>()
+            .symbol.toStdString(),
+        rdkit_extensions::ChainType::RNA};
+}
+
+std::optional<int> MonomerDatabasePopup::getModelSelectedRow() const
+{
+    if (m_model->hasActiveSelection()) {
+        return std::nullopt;
+    }
+    auto monomer = get_active_monomer(*m_model);
+    if (!monomer.has_value()) {
+        return std::nullopt;
+    }
+    // A monomer that isn't in the table (e.g. a native monomer such as A, or a
+    // database monomer that's no longer in the table because the database
+    // changed and the model hasn't been updated yet) selects nothing
+    return m_table_model->getRow(*monomer);
 }
 
 void MonomerDatabasePopup::syncSelectionToModel()

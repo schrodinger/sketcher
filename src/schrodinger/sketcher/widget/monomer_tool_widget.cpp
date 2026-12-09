@@ -221,12 +221,12 @@ void MonomerToolWidget::updateMonomerSymbolPopups()
 
     // Read the table's monomers and scan them once for all of the popups
     const auto& db = rdkit_extensions::MonomerDatabase::instance();
-    const auto table_natural_analogs = get_polymer_types_and_natural_analogs(
-        get_monomer_database_table_monomers(db.getCustomMonomers(),
-                                            db.getCoreMonomers()));
-    auto update_popups = [&table_natural_analogs](auto& popups) {
+    const auto table_symbols =
+        get_symbols_by_natural_analog(get_monomer_database_table_monomers(
+            db.getCustomMonomers(), db.getCoreMonomers()));
+    auto update_popups = [&table_symbols](auto& popups) {
         for (auto& [button, popup] : popups) {
-            popup->updateFromDatabase(table_natural_analogs);
+            popup->updateFromDatabase(table_symbols);
             auto* modular_btn = static_cast<ModularToolButton*>(button);
             // A button whose popup would be empty behaves like a button
             // without a popup. This also hides the popup if it's open, and it
@@ -651,9 +651,7 @@ MonomerDatabasePopup* MonomerToolWidget::getMonomerDatabasePopup()
             m_load_monomer_database_visible);
         configure_button_popup(ui->monomer_db_btn, m_monomer_db_popup);
         connect(m_monomer_db_popup, &MonomerDatabasePopup::monomerChosen, this,
-                [this](const rdkit_extensions::MonomerID& monomer) {
-                    activateMonomerDbMonomer(monomer);
-                });
+                &MonomerToolWidget::onMonomerDatabaseMonomerChosen);
     }
     return m_monomer_db_popup;
 }
@@ -682,20 +680,103 @@ void MonomerToolWidget::activateMonomerDbMonomer(
     } else if (monomer.chain_type == rdkit_extensions::ChainType::RNA) {
         page = MonomerToolType::NUCLEIC_ACID;
     }
+    // Pinging the page's database monomer key mutates any selected monomers of
+    // a matching type. The page's AMINO_ACID_TOOL or NUCLEIC_ACID_TOOL is left
+    // alone, so it still names the page's last standard monomer button.
+    activateMonomer(
+        page, DrawTool::MONOMER_DB_MONOMER,
+        {{get_monomer_db_monomer_key(page), QVariant::fromValue(monomer)}});
+}
+
+/**
+ * Find the standard monomer button whose long-press popup lists the given
+ * monomer. The buttons are searched in tool order, which keeps the choice
+ * deterministic, and a button whose own standard monomer it is wins over a
+ * button that lists it as an analog (e.g. dR is in the R button's popup, but
+ * it belongs to the dR button).
+ * @return the button's tool, or nullopt if no popup lists the monomer
+ */
+template <typename T> static std::optional<T> find_tool_for_popup_monomer(
+    const boost::bimap<QAbstractButton*, T>& button_tool_bimap,
+    const std::unordered_map<QAbstractButton*, MonomerSymbolPopup*>& popups,
+    const rdkit_extensions::MonomerID& monomer)
+{
+    std::optional<T> analog_tool;
+    // Note that the right view is sorted by tool
+    for (const auto& tool_and_button : button_tool_bimap.right) {
+        auto popup_it = popups.find(tool_and_button.second);
+        if (popup_it == popups.end()) {
+            continue;
+        }
+        auto id = popup_it->second->getIdForMonomer(monomer);
+        if (id == 0) {
+            return tool_and_button.first;
+        } else if (id.has_value() && !analog_tool.has_value()) {
+            analog_tool = tool_and_button.first;
+        }
+    }
+    return analog_tool;
+}
+
+bool MonomerToolWidget::activatePopupMonomer(
+    const rdkit_extensions::MonomerID& monomer)
+{
+    if (getModel() == nullptr) {
+        return false;
+    }
+    const auto symbol = QString::fromStdString(monomer.symbol);
+    if (monomer.chain_type == rdkit_extensions::ChainType::PEPTIDE) {
+        auto tool = find_tool_for_popup_monomer(
+            m_button_amino_acid_bimap, m_amino_acid_symbol_popups, monomer);
+        if (!tool.has_value()) {
+            return false;
+        }
+        // Pinging AMINO_ACID_SYMBOL mutates any selected amino acids
+        activateMonomer(
+            MonomerToolType::AMINO_ACID, DrawTool::MONOMER,
+            {{ModelKey::AMINO_ACID_TOOL, QVariant::fromValue(*tool)},
+             {ModelKey::AMINO_ACID_SYMBOL, QVariant::fromValue(symbol)}});
+        return true;
+    }
+    if (monomer.chain_type == rdkit_extensions::ChainType::RNA) {
+        auto tool = find_tool_for_popup_monomer(
+            m_button_nucleic_acid_bimap, m_nucleic_acid_symbol_popups, monomer);
+        if (!tool.has_value()) {
+            return false;
+        }
+        // Pinging NUCLEIC_ACID_SYMBOL mutates any selected nucleic acid
+        // monomers of the tool's monomer type
+        activateMonomer(
+            MonomerToolType::NUCLEIC_ACID, DrawTool::MONOMER,
+            {{ModelKey::NUCLEIC_ACID_TOOL, QVariant::fromValue(*tool)},
+             {ModelKey::NUCLEIC_ACID_SYMBOL,
+              QVariant::fromValue(NucleicAcidMutation{*tool, symbol})}});
+        return true;
+    }
+    return false;
+}
+
+void MonomerToolWidget::onMonomerDatabaseMonomerChosen(
+    const rdkit_extensions::MonomerID& monomer)
+{
+    if (!activatePopupMonomer(monomer)) {
+        activateMonomerDbMonomer(monomer);
+    }
+}
+
+void MonomerToolWidget::activateMonomer(
+    MonomerToolType page, DrawTool draw_tool,
+    std::unordered_map<ModelKey, QVariant> values)
+{
+    auto* model = getModel();
     // Note that setValues() pings every key, so each key here must be checked
-    // against SketcherWidget::applyModelValuePingToTargets. Pinging the page's
-    // database monomer key mutates any selected monomers of a matching type.
-    std::unordered_map<ModelKey, QVariant> values = {
-        {get_monomer_db_monomer_key(page), QVariant::fromValue(monomer)},
-        {ModelKey::MONOMER_TOOL_TYPE, QVariant::fromValue(page)},
-    };
+    // against SketcherWidget::applyModelValuePingToTargets
+    values.emplace(ModelKey::MONOMER_TOOL_TYPE, QVariant::fromValue(page));
     if (!model->hasActiveSelection()) {
-        // Activate the monomer. SketcherModel records it as the page's last
-        // monomeric tool. The page's AMINO_ACID_TOOL or NUCLEIC_ACID_TOOL is
-        // left alone, so it still names the page's last standard monomer
-        // button. (A mutation deliberately leaves the draw tool unchanged.)
-        values.emplace(ModelKey::DRAW_TOOL,
-                       QVariant::fromValue(DrawTool::MONOMER_DB_MONOMER));
+        // Activate the monomer. SketcherModel records the draw tool as the
+        // page's last monomeric tool. (A mutation deliberately leaves the draw
+        // tool unchanged.)
+        values.emplace(ModelKey::DRAW_TOOL, QVariant::fromValue(draw_tool));
     }
     model->setValues(values);
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <set>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -35,7 +35,10 @@ enum class MonomerToolType;
  * and emits monomerDatabaseRequested() to open the Monomer Database popup
  * filtered to this popup's polymer type and natural analog. The entry is only
  * shown when that filter matches at least one monomer in the Monomer Database
- * popup's table, so it's hidden until updateFromDatabase() is first called.
+ * popup's table that isn't one of this popup's monomers, so it's hidden until
+ * updateFromDatabase() is first called. (The table lists the non-native
+ * analogs, such as dA, so the filter normally matches this popup's analogs.
+ * The entry is only useful if it would show something more.)
  */
 class SKETCHER_API MonomerSymbolPopup : public ModularPopup
 {
@@ -58,23 +61,28 @@ class SKETCHER_API MonomerSymbolPopup : public ModularPopup
     QString getSymbolForId(int id) const;
 
     /**
+     * @return The button ID of the given monomer, or nullopt if it isn't one of
+     * this popup's monomers
+     */
+    std::optional<int>
+    getIdForMonomer(const rdkit_extensions::MonomerID& monomer) const;
+
+    /**
      * Update the monomers' tooltips from their effective (custom-first)
      * definitions, and show the Monomer Database entry only if its filter (see
      * getMonomerDatabaseFilter()) matches any of the monomers in the Monomer
-     * Database popup's table. If the popup is open, it's resized to fit. This
-     * must be called once after construction, and again whenever the monomer
-     * database changes.
+     * Database popup's table other than this popup's own monomers. If the
+     * popup is open, it's resized to fit. This must be called once after
+     * construction, and again whenever the monomer database changes.
      *
      * Note that this never changes the popup's monomers or which one is
      * checked.
      *
-     * @param table_natural_analogs The polymer types and natural analogs of
-     * the monomers in the Monomer Database popup's table, i.e.
-     * get_polymer_types_and_natural_analogs() of
-     * get_monomer_database_table_monomers()
+     * @param table_symbols The symbols of the monomers in the Monomer Database
+     * popup's table, grouped by polymer type and natural analog, i.e.
+     * get_symbols_by_natural_analog() of get_monomer_database_table_monomers()
      */
-    void updateFromDatabase(
-        const std::set<PolymerTypeAndNaturalAnalog>& table_natural_analogs);
+    void updateFromDatabase(const SymbolsByNaturalAnalog& table_symbols);
 
     /**
      * @return The filter that the Monomer Database entry opens the Monomer

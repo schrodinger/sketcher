@@ -15,6 +15,7 @@ import {
   expectAttachments,
   hasPalette,
   loadDatabase,
+  monomerDatabaseRow,
   monomerDatabaseSymbols,
   openMonomerDatabase,
   openMonomerDatabaseFilter,
@@ -26,7 +27,8 @@ import {
 
 // SKETCH-2827: the long-press palettes list core monomers only. A palette
 // offers the Monomer Database popup, filtered to its natural analog, when that
-// filter would show at least one monomer.
+// filter would show at least one monomer that the palette doesn't list.
+// (SKETCH-2941: the table lists the core analogs, which the palettes also list.)
 
 test.beforeEach(async ({ page }) => {
   await openMonomerSketcher(page);
@@ -55,8 +57,9 @@ test('SKETCH-2827: palettes list core monomers, and offer the Monomer Database o
   page,
 }) => {
   const coreAla = ['analog_A_btn', 'analog_dA_btn', 'analog_meA_btn'];
-  // with no custom database, no palette has a Monomer Database entry, and a
-  // base, which is its own only analog, has no palette at all
+  // with no custom database, no palette has a Monomer Database entry, since the
+  // table's only analogs are the palettes' core analogs, and a base, which is
+  // its own only analog, has no palette at all
   expect(await paletteNames(page, 'ala_btn')).toEqual(coreAla);
   await clickWidget(page, 'nucleic_monomer_btn');
   await expectAdeninePalette(page, []);
@@ -94,7 +97,14 @@ test('SKETCH-2827: a palette Monomer Database entry opens the popup at its side 
   await closeMonomerDatabase(page);
 
   const cases = [
-    { button: 'ala_btn', page: 'amino', type: 'Peptide', analog: 'A', symbols: ['palAla'] },
+    // the table also lists the core analogs of A
+    {
+      button: 'ala_btn',
+      page: 'amino',
+      type: 'Peptide',
+      analog: 'A',
+      symbols: ['dA', 'meA', 'palAla'],
+    },
     { button: 'na_a_btn', page: 'nucleic', type: 'Nucleic acid', analog: 'A', symbols: ['palAde'] },
     // dR's natural analog is R
     {
@@ -112,7 +122,8 @@ test('SKETCH-2827: a palette Monomer Database entry opens the popup at its side 
       await openMonomerDatabaseFromPalette(page, button);
       expect((await widgetState(page, 'monomer_db_search_le')).text).toBe('');
       expect(await monomerDatabaseSymbols(page)).toEqual(symbols);
-      expect((await widgetState(page, 'monomer_db_match_count_lbl')).text).toBe('1 match');
+      const count = symbols.length === 1 ? '1 match' : `${symbols.length} matches`;
+      expect((await widgetState(page, 'monomer_db_match_count_lbl')).text).toBe(count);
 
       // the popup is at the side bar's Monomer Database button, not at the
       // palette
@@ -168,11 +179,12 @@ test('SKETCH-2827: a custom override of a core palette monomer changes its toolt
   await clickWidget(page, 'ala_btn');
   await expectAttachments(page, 0, ['C']);
 
-  // the palette is the only way to choose the overridden meG
+  // the table lists the custom meG in place of the core one
   await openMonomerDatabase(page);
   for (const search of ['meG', 'sarcosine']) {
     await searchMonomerDatabase(page, search);
-    expect(await monomerDatabaseSymbols(page)).toEqual([]);
+    expect(await monomerDatabaseSymbols(page)).toEqual(['meG']);
+    expect((await monomerDatabaseRow(page, 0)).cells[1]).toBe('Custom sarcosine');
   }
   await closeMonomerDatabase(page);
 
