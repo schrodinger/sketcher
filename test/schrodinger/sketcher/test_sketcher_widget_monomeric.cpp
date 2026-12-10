@@ -3,11 +3,14 @@
 #include <functional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include <QAbstractButton>
 #include <QDialogButtonBox>
 #include <QKeyEvent>
+#include <QAction>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QString>
@@ -23,6 +26,7 @@
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/sketcher/dialog/custom_monomer_dialog.h"
 #include "schrodinger/sketcher/dialog/message_box_dialog.h"
+#include "schrodinger/sketcher/dialog/paste_in_text_dialog.h"
 #include "schrodinger/sketcher/menu/cut_copy_action_manager.h"
 #include "schrodinger/sketcher/menu/monomer_context_menu.h"
 #include "schrodinger/sketcher/molviewer/monomer_utils.h"
@@ -30,6 +34,8 @@
 #include "schrodinger/sketcher/sketcher_widget.h"
 #include "schrodinger/sketcher/ui/ui_sketcher_widget.h"
 #include "schrodinger/sketcher/widget/monomer_tool_widget.h"
+#include "schrodinger/sketcher/widget/sketcher_top_bar.h"
+#include "custom_monomer_test_helpers.h"
 #include "monomer_database_test_helpers.h"
 #include "sketcher_widget_test_fixture.h"
 #include "test_common.h"
@@ -44,6 +50,7 @@ using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::Format;
 
 BOOST_TEST_DONT_PRINT_LOG_VALUE(ChainType)
+BOOST_TEST_DONT_PRINT_LOG_VALUE(Format)
 
 BOOST_GLOBAL_FIXTURE(TestWidgetFixture);
 
@@ -1205,6 +1212,160 @@ BOOST_AUTO_TEST_CASE(test_edit_structure_dialog_preserves_peptide_connectivity)
     dialog->accept();
 
     BOOST_TEST(sk.getString(Format::SMILES) == original_smiles);
+    const auto* edited_middle = sk.m_mol_model->getMol()->getAtomWithIdx(1);
+    BOOST_TEST(edited_middle->getProp<std::string>(ATOM_LABEL) == "A");
+    BOOST_TEST(!edited_middle->getProp<bool>(SMILES_MONOMER));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+BOOST_AUTO_TEST_CASE(
+    test_custom_monomer_acceptance_mutates_selection_to_db_name)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.addFromString("PEPTIDE1{G.G}$$$$V2.0");
+    sk.m_mol_model->selectAll();
+    BOOST_REQUIRE(sk.m_sketcher_model->hasActiveSelection());
+    const auto undo_index = sk.m_undo_stack->index();
+    const auto draw_tool = sk.m_sketcher_model->getDrawTool();
+    auto* tools = sk.findChild<QWidget*>("monomeric_wdg");
+    BOOST_REQUIRE(tools != nullptr);
+    accept_custom_monomer(*tools, "[1*]N[C@@H](C)C(=O)[2*]",
+                          ChainType::PEPTIDE);
+    for (const auto* atom : sk.m_mol_model->getMol()->atoms()) {
+        BOOST_TEST(atom->getProp<std::string>(ATOM_LABEL) == "A");
+        BOOST_TEST(!atom->getProp<bool>(SMILES_MONOMER));
+    }
+    BOOST_TEST(sk.m_mol_model->getMol()->getNumBonds() == 1u);
+    BOOST_CHECK(sk.m_sketcher_model->getDrawTool() == draw_tool);
+    BOOST_TEST(sk.m_undo_stack->index() == undo_index + 1);
+    sk.m_undo_stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{G.G}$$$$V2.0");
+}
+
+/**
+ * @return the ATOM_LABEL of every atom in the given molecule, in atom order
+ */
+static std::vector<std::string> get_atom_labels(const RDKit::ROMol& mol)
+{
+    std::vector<std::string> labels;
+    for (const auto* atom : mol.atoms()) {
+        labels.push_back(atom->getProp<std::string>(ATOM_LABEL));
+    }
+    return labels;
+}
+
+/**
+ * Accepting a custom RNA structure while a sugar, a base, and a phosphate are
+ * selected. Note that this test documents the existing behavior, which may
+ * change once nucleic acid SMILES monomers are categorized (which will be
+ * handled in a separate case):
+ *  - A structure without an equivalent database monomer goes through the
+ *    CUSTOM_MONOMER model key, which treats every RNA SMILES monomer as a base,
+ *    so only the selected base is mutated.
+ *  - A structure that matches a database monomer is activated as that monomer
+ *    (see MonomerToolWidget::activateMonomerTool), so only the selected
+ *    monomers of the matched monomer's type are mutated. For example, matching
+ *    dR mutates the sugar, not the base.
+ */
+BOOST_AUTO_TEST_CASE(test_custom_rna_monomer_acceptance_mutates_selection)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* tools = sk.findChild<QWidget*>("monomeric_wdg");
+    BOOST_REQUIRE(tools != nullptr);
+    const auto import_and_select_all = [&sk]() {
+        sk.clear();
+        sk.addFromString("RNA1{R(A)P}$$$$V2.0");
+        BOOST_REQUIRE(get_atom_labels(*sk.m_mol_model->getMol()) ==
+                      (std::vector<std::string>{"R", "A", "P"}));
+        sk.m_mol_model->selectAll();
+        BOOST_REQUIRE(sk.m_sketcher_model->hasActiveSelection());
+    };
+
+    // a structure that isn't in the monomer database only mutates the base
+    import_and_select_all();
+    const std::string custom_smiles = "[1*]c1ccccc1";
+    BOOST_REQUIRE(!schrodinger::rdkit_extensions::MonomerDatabase::instance()
+                       .findMonomerBySmiles(custom_smiles, ChainType::RNA)
+                       .has_value());
+    accept_custom_monomer(*tools, custom_smiles, ChainType::RNA);
+    const auto* mol = sk.m_mol_model->getMol();
+    BOOST_TEST(get_atom_labels(*mol) ==
+                   (std::vector<std::string>{"R", custom_smiles, "P"}),
+               boost::test_tools::per_element());
+    BOOST_TEST(!mol->getAtomWithIdx(0)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(mol->getAtomWithIdx(1)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(!mol->getAtomWithIdx(2)->getProp<bool>(SMILES_MONOMER));
+
+    // a structure that matches dR only mutates the sugar
+    import_and_select_all();
+    const auto dr_smiles =
+        schrodinger::rdkit_extensions::MonomerDatabase::instance()
+            .getMonomerSmiles("dR", ChainType::RNA);
+    BOOST_REQUIRE(dr_smiles.has_value());
+    accept_custom_monomer(*tools, *dr_smiles, ChainType::RNA);
+    mol = sk.m_mol_model->getMol();
+    BOOST_TEST(get_atom_labels(*mol) ==
+                   (std::vector<std::string>{"dR", "A", "P"}),
+               boost::test_tools::per_element());
+    for (const auto* atom : mol->atoms()) {
+        BOOST_TEST(!atom->getProp<bool>(SMILES_MONOMER));
+    }
+}
+
+/**
+ * Importing HELM with inline SMILES that are equivalent to a monomer from the
+ * monomer database shows that database monomer instead. Inline SMILES without
+ * an equivalent database monomer are kept as SMILES monomers.
+ */
+BOOST_DATA_TEST_CASE(test_import_helm_replaces_smiles_monomers_with_db_monomers,
+                     boost::unit_test::data::make({Format::HELM,
+                                                   Format::AUTO_DETECT}),
+                     format)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.addFromString("PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G.[C(=O)["
+                     "C@H](C)N([*:1])C]}$$$$V2.0",
+                     format);
+    BOOST_TEST(sk.getString(Format::HELM) ==
+               "PEPTIDE1{A.G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
+    const auto* mol = sk.m_mol_model->getMol();
+    BOOST_TEST(!mol->getAtomWithIdx(0)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(mol->getAtomWithIdx(2)->getProp<bool>(SMILES_MONOMER));
+}
+
+/**
+ * HELM pasted into the Paste in Text dialog is added to the canvas with inline
+ * SMILES monomers replaced by their equivalent database monomers
+ */
+BOOST_AUTO_TEST_CASE(
+    test_paste_in_text_dialog_replaces_smiles_monomers_with_db_monomers)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* top_bar = sk.findChild<SketcherTopBar*>();
+    BOOST_REQUIRE(top_bar != nullptr);
+    QAction* paste_in_text_action = nullptr;
+    for (auto* action : top_bar->findChildren<QAction*>()) {
+        if (action->text() == "Paste in Text...") {
+            paste_in_text_action = action;
+        }
+    }
+    BOOST_REQUIRE(paste_in_text_action != nullptr);
+    paste_in_text_action->trigger();
+    // the action is connected to the top bar using a queued connection
+    QCoreApplication::processEvents();
+    auto* dialog = top_bar->findChild<PasteInTextDialog*>();
+    BOOST_REQUIRE(dialog != nullptr);
+    auto* text_edit = dialog->findChild<QPlainTextEdit*>("structure_text_edit");
+    BOOST_REQUIRE(text_edit != nullptr);
+    text_edit->setPlainText("PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G."
+                            "[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
+    dialog->accept();
+    BOOST_TEST(sk.getString(Format::HELM) ==
+               "PEPTIDE1{A.G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 

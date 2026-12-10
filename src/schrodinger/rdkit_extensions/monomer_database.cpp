@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 
 #include <boost/algorithm/string.hpp>
@@ -36,6 +38,7 @@
 #include "sqlite3.h"
 
 #include "schrodinger/rdkit_extensions/capture_rdkit_log.h"
+#include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/rdkit_extensions/monomer_core_query.h"
 #include "schrodinger/rdkit_extensions/monomer_db_schema.h"
@@ -631,12 +634,165 @@ std::vector<std::string> enumerate_smiles(const std::string& smiles)
 
     return enumerated_smiles;
 }
+
+/**
+ * A key used to decide whether two monomer SMILES describe the same monomer,
+ * regardless of how each one was written. Two monomers match if their
+ * structures are identical and, for every attachment point where both
+ * signatures have an entry in leaving_groups, those entries are identical.
+ * Created by get_monomer_smiles_signature().
+ */
+struct monomer_smiles_signature_t {
+    /// Canonical CXSMILES of the monomer, with every attachment point written
+    /// as an R-group dummy atom (i.e. with leaving atoms replaced by dummy
+    /// atoms). The only CXSMILES data included is AND/OR stereo groups.
+    std::string structure;
+
+    /// Explicit leaving atoms, keyed by attachment point number. Each value
+    /// is the leaving atom's "<atomic number>/<isotope>/<radical electrons>".
+    /// Charges and hydrogens on leaving atoms are deliberately omitted so that
+    /// differences in protonation state don't prevent a match. Attachment
+    /// points without an explicit leaving atom (i.e. ones written as a
+    /// wildcard or as an _R label on a core atom) have no entry.
+    std::map<unsigned int, std::string> leaving_groups;
+};
+
+/**
+ * Compute the signature used to decide whether two monomer SMILES describe
+ * the same monomer. Unlike canonicalize_monomer_smiles(), which produces the
+ * SMILES that is stored in the database, this function discards information
+ * that findMonomerBySmiles() treats as irrelevant, so its output is only
+ * suitable for comparisons. Specifically:
+ *  - Attachment points written as atom maps (e.g. [OH:2]), numbered wildcards
+ *    (e.g. [2*]), or CXSMILES _R atom labels (e.g. |$;_R2$|) all give the
+ *    same signature. An _R label on a core atom (as opposed to on a leaving
+ *    atom) is treated as an attachment point with no leaving group.
+ *  - Hydrogens that are not attachment points are removed (subject to
+ *    RDKit's default removeHs rules).
+ *  - Absolute stereo groups and all other CXSMILES data except AND/OR stereo
+ *    groups (e.g. PDB atom names stored as atom properties) are omitted.
+ *
+ * @param smiles The monomer SMILES or CXSMILES
+ * @return The signature, or std::nullopt if the SMILES cannot be parsed or
+ * sanitized, if two atoms use the same attachment point number, or if a
+ * leaving atom is not bonded to exactly one non-hydrogen atom.
+ */
+std::optional<monomer_smiles_signature_t>
+get_monomer_smiles_signature(const std::string& smiles)
+{
+    // The canonical SMILES in the signature changes depending on whether we
+    // use legacy or modern stereo, so force modern stereo here. Otherwise,
+    // changing the global setting after the signature cache is populated
+    // could prevent stereo monomers from matching.
+    schrodinger::rdkit_extensions::UseModernStereoPerception use_modern_stereo;
+
+    RDKit::SmilesParserParams params;
+    params.removeHs = false;
+    std::unique_ptr<RDKit::RWMol> mol;
+    try {
+        mol.reset(RDKit::SmilesToMol(smiles, params));
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (!mol) {
+        return std::nullopt;
+    }
+
+    // Keep hydrogen attachment atoms even when their number uses a CX label.
+    for (auto* atom : mol->atoms()) {
+        if (atom->getAtomicNum() == 1) {
+            if (const auto number =
+                    schrodinger::rdkit_extensions::get_attachment_point_num(
+                        *atom)) {
+                atom->setAtomMapNum(*number);
+            }
+        }
+    }
+    RDKit::MolOps::RemoveHsParameters remove_h_params;
+    remove_h_params.removeMapped = false;
+    RDKit::MolOps::removeHs(*mol, remove_h_params);
+
+    std::vector<std::pair<unsigned int, unsigned int>> attachment_atoms;
+    monomer_smiles_signature_t result;
+    for (const auto* atom : mol->atoms()) {
+        const auto number =
+            schrodinger::rdkit_extensions::get_attachment_point_num(*atom);
+        if (!number) {
+            continue;
+        }
+        // A mapped leaving atom may carry an explicit hydrogen (e.g. [O:2][H]).
+        // Apart from hydrogens, an attachment atom must have exactly one
+        // neighbor in the monomer core.
+        size_t non_hydrogen_neighbors = 0;
+        for (const auto* neighbor : mol->atomNeighbors(atom)) {
+            non_hydrogen_neighbors += neighbor->getAtomicNum() != 1;
+        }
+        const bool core_atom_label =
+            atom->getAtomicNum() > 1 && atom->getAtomMapNum() == 0;
+        if (!core_atom_label && non_hydrogen_neighbors != 1) {
+            return std::nullopt;
+        }
+        attachment_atoms.emplace_back(*number, atom->getIdx());
+
+        // Mapped explicit leaving groups are ignored when the other structure
+        // leaves its corresponding attachment uncapped. When both structures
+        // specify a leaving group, its element must agree. Hydrogens and
+        // charges on the leaving atom are deliberately omitted so that
+        // differences in protonation state don't prevent a match.
+        if (!core_atom_label && atom->getAtomicNum() != 0) {
+            result.leaving_groups[*number] =
+                fmt::format("{}/{}/{}", atom->getAtomicNum(),
+                            atom->getIsotope(), atom->getNumRadicalElectrons());
+        }
+    }
+    std::ranges::sort(attachment_atoms);
+    for (size_t i = 1; i < attachment_atoms.size(); ++i) {
+        if (attachment_atoms[i - 1].first == attachment_atoms[i].first) {
+            return std::nullopt;
+        }
+    }
+
+    try {
+        schrodinger::rdkit_extensions::
+            replace_leaving_groups_with_attachment_point_dummies(*mol);
+        RDKit::MolOps::sanitizeMol(*mol);
+        // Unmarked stereocenters are already absolute. The editor may add an
+        // explicit ABS group; it does not change their meaning. Retain AND/OR
+        // groups, which do change the meaning of the stereochemistry.
+        auto stereo_groups = mol->getStereoGroups();
+        std::erase_if(stereo_groups, [](const auto& group) {
+            return group.getGroupType() ==
+                   RDKit::StereoGroupType::STEREO_ABSOLUTE;
+        });
+        mol->setStereoGroups(std::move(stereo_groups));
+        const RDKit::SmilesWriteParams write_params;
+        result.structure = RDKit::MolToCXSmiles(
+            *mol, write_params,
+            RDKit::SmilesWrite::CXSmilesFields::CX_ENHANCEDSTEREO);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    return result;
+}
 } // namespace
 
 namespace schrodinger
 {
 namespace rdkit_extensions
 {
+struct MonomerDatabase::monomer_smiles_candidate_t {
+    MonomerID id;
+    monomer_smiles_signature_t signature;
+
+    /// Whether the monomer is its own natural analog, i.e. a standard monomer
+    /// such as A or G
+    bool is_standard;
+
+    /// Whether the monomer's symbol is in the core database. This is true for
+    /// a custom monomer that overrides a core monomer.
+    bool is_core;
+};
+
 // this needs to live in the same namespace as MonomerInfo
 static MonomerInfo tag_invoke(boost::json::value_to_tag<MonomerInfo>,
                               boost::json::value const& jv)
@@ -902,6 +1058,74 @@ opt_string_t MonomerDatabase::getMonomerSmiles(const std::string& monomer_id,
 
     return get_info_from_database(m_custom_monomers_db, m_core_monomers_db, sql,
                                   smiles_getter, boost::trim_copy(monomer_id));
+}
+
+std::optional<MonomerID>
+MonomerDatabase::findMonomerBySmiles(const std::string& smiles,
+                                     ChainType polymer_type) const
+{
+    const auto query = get_monomer_smiles_signature(smiles);
+    if (!query) {
+        return std::nullopt;
+    }
+
+    auto cache_it = m_monomer_smiles_signature_cache.find(polymer_type);
+    if (cache_it == m_monomer_smiles_signature_cache.end()) {
+        std::unordered_set<std::string> core_symbols;
+        for (auto& info :
+             getMonomers({m_core_monomers_db}, polymer_type, false)) {
+            if (info.symbol) {
+                core_symbols.insert(std::move(*info.symbol));
+            }
+        }
+        std::vector<monomer_smiles_candidate_t> candidates;
+        for (const auto& info : getActiveMonomersByPolymerType(polymer_type)) {
+            if (!info.smiles) {
+                continue;
+            }
+            if (const auto candidate =
+                    get_monomer_smiles_signature(*info.smiles)) {
+                candidates.push_back({MonomerID{*info.symbol, polymer_type},
+                                      *candidate,
+                                      info.natural_analog == info.symbol,
+                                      core_symbols.contains(*info.symbol)});
+            }
+        }
+        // When multiple library entries have an identical structure, prefer
+        // standard monomers (e.g. A rather than a custom copy of alanine with
+        // a natural analog of A), then monomers whose symbol is in the core
+        // database, then the lexically first HELM symbol, which makes lookup
+        // deterministic.
+        std::ranges::sort(candidates, [](const auto& lhs, const auto& rhs) {
+            return std::forward_as_tuple(!lhs.is_standard, !lhs.is_core,
+                                         lhs.id.symbol) <
+                   std::forward_as_tuple(!rhs.is_standard, !rhs.is_core,
+                                         rhs.id.symbol);
+        });
+        cache_it = m_monomer_smiles_signature_cache
+                       .emplace(polymer_type, std::move(candidates))
+                       .first;
+    }
+
+    for (const auto& candidate : cache_it->second) {
+        if (candidate.signature.structure != query->structure) {
+            continue;
+        }
+        bool leaving_groups_match = true;
+        for (const auto& [number, query_group] : query->leaving_groups) {
+            const auto candidate_group =
+                candidate.signature.leaving_groups.find(number);
+            if (candidate_group != candidate.signature.leaving_groups.end() &&
+                candidate_group->second != query_group) {
+                leaving_groups_match = false;
+                break;
+            }
+        }
+        if (leaving_groups_match) {
+            return candidate.id;
+        }
+    }
+    return std::nullopt;
 }
 
 opt_string_t MonomerDatabase::getNaturalAnalog(const std::string& monomer_id,
@@ -1445,22 +1669,8 @@ MonomerDatabase::getEnumeratedCoreRGroupSmiles() const
     }
 
     enumerated_core_rgroup_smiles_map_t monomers_by_smiles;
-    std::vector<MonomerInfo> effective_monomers;
-    std::unordered_map<std::string, size_t> positions;
-    for (auto& monomer : getMonomersByPolymerType(ChainType::PEPTIDE)) {
-        if (!monomer.symbol) {
-            continue;
-        }
-        // Custom definitions follow core definitions and override the same ID.
-        auto [it, inserted] =
-            positions.try_emplace(*monomer.symbol, effective_monomers.size());
-        if (inserted) {
-            effective_monomers.push_back(std::move(monomer));
-        } else {
-            effective_monomers[it->second] = std::move(monomer);
-        }
-    }
-    for (const auto& info : effective_monomers) {
+    for (const auto& info :
+         getActiveMonomersByPolymerType(ChainType::PEPTIDE)) {
         if (!info.core_smiles || info.core_smiles->empty() || !info.rgroups ||
             info.rgroups->empty() || *info.rgroups == "\"\"") {
             continue;
@@ -1710,6 +1920,7 @@ MonomerDatabase::getComplexMonomerQueries() const
 void MonomerDatabase::onDatabaseChanged()
 {
     m_enumerated_core_smiles_cache.reset();
+    m_monomer_smiles_signature_cache.clear();
     m_core_rgroup_smiles_cache.reset();
     m_complex_monomer_queries.reset();
     m_database_changed();
@@ -1750,6 +1961,28 @@ MonomerDatabase::getMonomersByPolymerType(ChainType polymer_type) const
 {
     return getMonomers({m_core_monomers_db, m_custom_monomers_db}, polymer_type,
                        false);
+}
+
+std::vector<MonomerInfo>
+MonomerDatabase::getActiveMonomersByPolymerType(ChainType polymer_type) const
+{
+    std::vector<MonomerInfo> active_monomers;
+    std::unordered_map<std::string, size_t> positions;
+    // getMonomersByPolymerType() lists custom monomers after core monomers, so
+    // a later monomer with the same symbol overrides an earlier one
+    for (auto& monomer : getMonomersByPolymerType(polymer_type)) {
+        if (!monomer.symbol) {
+            continue;
+        }
+        auto [it, inserted] =
+            positions.try_emplace(*monomer.symbol, active_monomers.size());
+        if (inserted) {
+            active_monomers.push_back(std::move(monomer));
+        } else {
+            active_monomers[it->second] = std::move(monomer);
+        }
+    }
+    return active_monomers;
 }
 
 std::vector<MonomerInfo> MonomerDatabase::getCustomMonomers() const
