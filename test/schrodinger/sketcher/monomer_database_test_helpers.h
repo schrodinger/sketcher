@@ -19,6 +19,7 @@
 #include <QTest>
 #include <QToolButton>
 
+#include "schrodinger/rdkit_extensions/local_monomer_db_fixture.h" // ResetMonomerDatabase
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/sketcher/widget/monomer_database_popup.h"
 #include "schrodinger/sketcher/widget/widget_utils.h"
@@ -27,17 +28,6 @@ namespace schrodinger
 {
 namespace sketcher
 {
-
-/**
- * Undo any changes to the monomer database when the test that owns this
- * object finishes, even if the test fails
- */
-struct ResetMonomerDatabase {
-    ~ResetMonomerDatabase()
-    {
-        rdkit_extensions::MonomerDatabase::instance().resetMonomerDefinitions();
-    }
-};
 
 /**
  * Load the given JSON as the custom monomer database, replacing any existing

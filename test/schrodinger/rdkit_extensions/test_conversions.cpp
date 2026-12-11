@@ -29,13 +29,6 @@ namespace bdata = boost::unit_test::data;
 
 using TestData = std::pair<std::string, std::string>;
 
-struct ResetMonomerDatabase {
-    ~ResetMonomerDatabase()
-    {
-        MonomerDatabase::instance().resetMonomerDefinitions();
-    }
-};
-
 namespace std
 {
 std::ostream& operator<<(std::ostream& os, const TestData& pair)
