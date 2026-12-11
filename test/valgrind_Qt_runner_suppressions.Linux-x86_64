@@ -641,3 +641,23 @@
    fun:_ZNK16QStyleSheetStyle18drawComplexControlEN6QStyle14ComplexControlEPK19QStyleOptionComplexP8QPainterPK7QWidget
    fun:_ZN10QScrollBar10paintEventEP11QPaintEvent
 }
+# QFileDialog's QFileSystemModel starts a QFileInfoGatherer thread as soon as
+# the model is constructed (e.g. in QFileDialog::getOpenFileContent). glibc
+# allocates the thread's TLS block in pthread_create and keeps it with the
+# thread's cached stack after the thread is joined, so whether Valgrind reports
+# it as possibly lost depends on thread timing. Restrict this to the thread that
+# QFileSystemModelPrivate's constructor starts so that other threads remain
+# visible.
+{
+   Qt file system model info gatherer thread TLS - false positive
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:calloc
+   fun:calloc
+   fun:allocate_dtv
+   fun:_dl_allocate_tls
+   fun:allocate_stack
+   fun:pthread_create@@GLIBC_2.34
+   fun:_ZN7QThread5startENS_8PriorityE
+   fun:_ZN23QFileSystemModelPrivateC*Ev
+}
