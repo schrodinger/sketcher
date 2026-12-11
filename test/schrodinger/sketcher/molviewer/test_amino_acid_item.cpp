@@ -67,6 +67,7 @@ BOOST_AUTO_TEST_CASE(test_tool_tips)
     auto alanine = rdkit_extensions::makeMonomer("A", "PEPTIDE1", 1, false);
     AminoAcidItem alanine_item(alanine.get(), fonts, atom_display_settings,
                                bond_display_settings);
+    alanine_item.ensureToolTipPopulated();
     BOOST_TEST(alanine_item.toolTip().isEmpty());
 
     auto smiles_monomer =
@@ -74,6 +75,7 @@ BOOST_AUTO_TEST_CASE(test_tool_tips)
     AminoAcidItem smiles_monomer_item(smiles_monomer.get(), fonts,
                                       atom_display_settings,
                                       bond_display_settings);
+    smiles_monomer_item.ensureToolTipPopulated();
     BOOST_TEST(smiles_monomer_item.toolTip().startsWith("<img"));
 }
 
