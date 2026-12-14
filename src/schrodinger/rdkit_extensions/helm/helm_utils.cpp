@@ -136,13 +136,13 @@ extract_helm_polymer(const RDKit::ROMol& mol, const std::string& polymer_id)
         ->getChainId();
 }
 
-/** SMILES monomers have no named nucleic acid component to classify. */
+/** Treat inline SMILES monomers as bases, matching Sketcher's classification. */
 static bool is_na_base(const RDKit::Atom* atom)
 {
     bool is_smiles = false;
     atom->getPropIfPresent(SMILES_MONOMER, is_smiles);
     if (is_smiles) {
-        return false;
+        return true;
     }
     const auto* residue =
         dynamic_cast<const RDKit::AtomPDBResidueInfo*>(atom->getMonomerInfo());

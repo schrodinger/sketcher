@@ -107,8 +107,7 @@ BOOST_AUTO_TEST_CASE(TestDisulfideConnectorType)
     }
 }
 
-// Connector classification treats a named RNA base differently from backbone
-// monomers, but an inline SMILES monomer has no named base type.
+// Named RNA bases and inline SMILES monomers use the base connector style.
 BOOST_AUTO_TEST_CASE(TestNucleicAcidBaseConnectorType)
 {
     using schrodinger::rdkit_extensions::ConnectorType;
@@ -126,7 +125,7 @@ BOOST_AUTO_TEST_CASE(TestNucleicAcidBaseConnectorType)
 
     mol->getAtomWithIdx(1)->setProp(::SMILES_MONOMER, true);
     BOOST_CHECK(get_connector_type(base_bond, false) ==
-                ConnectorType::NA_BACKBONE);
+                ConnectorType::NA_BACKBONE_TO_BASE);
 }
 
 BOOST_AUTO_TEST_CASE(TestGetInterpolymerConnections)
