@@ -2784,8 +2784,10 @@ std::optional<ResidueKeys> place_peptide_chains_with_best_phase(
     const DisulfidePartners& disulfide_partners, double layout_scale,
     std::unique_ptr<RDKit::Conformer>& output)
 {
-    // Prefer a phase that follows every bend, then minimize unnecessary
-    // LINEAR_CIS_N_CA shapes. Each chain can choose its own starting phase.
+    // A starting phase chooses which side of the backbone the first side
+    // chain occupies; subsequent ALL_TRANS residues alternate sides. Prefer
+    // the phase that follows every bend, then minimize unnecessary
+    // LINEAR_CIS_N_CA shapes. Each chain chooses its own starting phase.
     PhaseScores default_scores;
     auto placed_peptides = place_peptide_chains(
         mol, monomer_conf, residues, topology, disulfide_partners, layout_scale,
@@ -2874,6 +2876,8 @@ compute_atomistic_coords_using_monomer_layout(RDKit::ROMol& mol)
     if (!placed_peptides) {
         return std::nullopt;
     }
+    // A missing backbone atom name can stop placement partway through a
+    // chain. Fall back for the whole molecule rather than leave a broken run.
     for (const auto& [source, link] : topology.links) {
         if (!placed_peptides->contains(source) ||
             !placed_peptides->contains(link.next)) {
