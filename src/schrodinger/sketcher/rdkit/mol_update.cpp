@@ -129,6 +129,55 @@ assign_chiral_types_from_bond_dirs_preserving_explicit_hs(RDKit::RWMol& mol)
 }
 
 /**
+ * @return whether the given bond is a double bond that RDKit's
+ * setDoubleBondNeighborDirections() will consider for E/Z stereochemistry.
+ * This mirrors RDKit's isBondCandidateForStereo(), which isn't exported.
+ */
+static bool is_stereo_double_bond_candidate(const RDKit::Bond& bond)
+{
+    if (bond.getBondType() != RDKit::Bond::DOUBLE ||
+        bond.getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE ||
+        bond.getBeginAtom()->getDegree() < 2 ||
+        bond.getEndAtom()->getDegree() < 2) {
+        return false;
+    }
+    auto ring_info = bond.getOwningMol().getRingInfo();
+    return ring_info->numBondRings(bond.getIdx()) == 0 ||
+           ring_info->minBondRingSize(bond.getIdx()) >=
+               RDKit::Chirality::minRingSizeForDoubleBondStereo;
+}
+
+/**
+ * Remove the wedges and dashes that are adjacent to a double bond that may have
+ * E/Z stereochemistry. RDKit's setDoubleBondNeighborDirections() ignores any
+ * wedged or dashed neighbor of a double bond, so the double bond would lose its
+ * stereochemistry if that neighbor were the only substituent on one end of it.
+ * (RDKit's molblock parser avoids this by clearing all wedges and dashes before
+ * it detects double bond stereochemistry.) All other wedges and dashes are
+ * left in place, since assignStereochemistry() uses them to redetect
+ * atropisomers and may otherwise discard atropisomer stereochemistry. Note
+ * that the caller is responsible for restoring the bond directions.
+ */
+static void clear_wedges_adjacent_to_stereo_double_bonds(RDKit::RWMol& mol)
+{
+    for (auto bond : mol.bonds()) {
+        if (!rdkit_extensions::is_wedge_or_dash(*bond)) {
+            continue;
+        }
+        for (auto atom : {bond->getBeginAtom(), bond->getEndAtom()}) {
+            auto atom_bonds = mol.atomBonds(atom);
+            if (std::any_of(
+                    atom_bonds.begin(), atom_bonds.end(), [](auto atom_bond) {
+                        return is_stereo_double_bond_candidate(*atom_bond);
+                    })) {
+                bond->setBondDir(RDKit::Bond::BondDir::NONE);
+                break;
+            }
+        }
+    }
+}
+
+/**
  * Uses coordinates and bond directions to calculate stereochemistry from
  * scratch.
  */
@@ -176,7 +225,9 @@ assign_stereochemistry_with_bond_directions_and_coordinates(RDKit::RWMol& mol)
     RDKit::MolOps::cleanupAtropisomers(mol);
 
     // Calculate stereo bond cues from coordinates. RDKit can't calculate
-    // stereo bonds without these.
+    // stereo bonds without these. The cleared wedges and dashes are restored
+    // below.
+    clear_wedges_adjacent_to_stereo_double_bonds(mol);
     RDKit::MolOps::setDoubleBondNeighborDirections(mol, &conf);
 
     // Assign stereo from those parities (primarily for bond stereo)
