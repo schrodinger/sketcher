@@ -34,6 +34,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <compare>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -41,7 +42,6 @@
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace schrodinger
@@ -2374,11 +2374,12 @@ static void append_polymer_bonds(std::vector<LayoutBond>& bonds,
     }
 }
 
-static void append_connections(std::vector<LayoutBond>& bonds,
-                               const RDKit::ROMol& from, const RDKit::ROMol& to,
-                               const BOND_IDX_VEC& connections,
-                               double* total_length = nullptr)
+static double append_connections(std::vector<LayoutBond>& bonds,
+                                 const RDKit::ROMol& from,
+                                 const RDKit::ROMol& to,
+                                 const BOND_IDX_VEC& connections)
 {
+    double total_length = 0;
     const auto& from_conf = from.getConformer();
     const auto& to_conf = to.getConformer();
     for (auto [from_idx, to_idx] : connections) {
@@ -2389,10 +2390,9 @@ static void append_connections(std::vector<LayoutBond>& bonds,
              from.getAtomWithIdx(from_idx)->getProp<unsigned int>(
                  ORIGINAL_INDEX),
              to.getAtomWithIdx(to_idx)->getProp<unsigned int>(ORIGINAL_INDEX)});
-        if (total_length != nullptr) {
-            *total_length += (end - begin).length();
-        }
+        total_length += (end - begin).length();
     }
+    return total_length;
 }
 
 static bool layout_bonds_are_too_close(const LayoutBond& a, const LayoutBond& b)
@@ -2412,9 +2412,20 @@ static bool layout_bonds_are_too_close(const LayoutBond& a, const LayoutBond& b)
     return bonds_are_too_close(a.begin, a.end, b.begin, b.end);
 }
 
+// Field order defines the placement ranking, with lower values preferred.
+struct PlacementScore {
+    unsigned int crossings;
+    unsigned int residue_clashes;
+    bool right_to_left;
+    double rounded_bond_length;
+    bool horizontal_side;
+
+    auto operator<=>(const PlacementScore&) const = default;
+};
+
 /** Keep a left-to-right chain when crossing and clearance scores tie,
  * then prefer shorter bonds and a vertical side. */
-static std::tuple<unsigned int, unsigned int, int, double, int>
+static PlacementScore
 score_polymer_placement(const RDKit::ROMol& polymer, PolymerPlacement side,
                         const std::vector<RDKit::ROMOL_SPTR>& placed_polymers,
                         const std::vector<double>& placed_clearances,
@@ -2448,8 +2459,8 @@ score_polymer_placement(const RDKit::ROMol& polymer, PolymerPlacement side,
     append_polymer_bonds(new_bonds, polymer);
     double total_length = 0;
     for (size_t i = 0; i < placed_polymers.size(); ++i) {
-        append_connections(new_bonds, polymer, *placed_polymers[i],
-                           connections_to_placed[i], &total_length);
+        total_length += append_connections(
+            new_bonds, polymer, *placed_polymers[i], connections_to_placed[i]);
     }
 
     unsigned int crossings = 0;
@@ -2466,10 +2477,10 @@ score_polymer_placement(const RDKit::ROMol& polymer, PolymerPlacement side,
         }
     }
     // Keep the conventional vertical placement when otherwise equivalent.
-    const int horizontal_side =
+    const bool horizontal_side =
         side == PolymerPlacement::LEFT || side == PolymerPlacement::RIGHT;
     const auto& positions = polymer.getConformer().getPositions();
-    const int right_to_left =
+    const bool right_to_left =
         positions.size() > 1 &&
         positions.back().x < positions.front().x - EPSILON;
     return {crossings, residue_clashes, right_to_left,
@@ -2495,8 +2506,7 @@ orient_polymer(RDKit::ROMol& polymer_to_orient, const RDKit::ROMol& monomer_mol,
     auto& conf = polymer_to_orient.getConformer();
     const auto original = conf.getPositions();
     std::vector<RDGeom::Point3D> best_positions;
-    std::optional<std::tuple<unsigned int, unsigned int, int, double, int>>
-        best_score;
+    std::optional<PlacementScore> best_score;
     const std::array sides{PolymerPlacement::BELOW, PolymerPlacement::ABOVE,
                            PolymerPlacement::RIGHT, PolymerPlacement::LEFT};
     const double preferred_clearance = get_interpolymer_clearance(

@@ -99,8 +99,11 @@ get_attachment_points_for_res(const std::string& resname,
         MonomerDatabase::instance().getMonomerSmiles(resname, chain_type);
     if (!smiles) {
         if (chain_type == ChainType::RNA && resname == "N") {
+            // Unknown bases have one attachment point with an unknown element.
             return {{1, ""}};
         }
+        // Unknown peptides (X) and other unrecognized monomers default to two
+        // attachment points.
         return {{1, ""}, {2, ""}};
     }
     return get_attachment_points_for_smiles(*smiles);
