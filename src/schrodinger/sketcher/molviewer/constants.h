@@ -400,6 +400,10 @@ const qreal S_GROUP_HIGHLIGHT_PADDING = 6.0;
 // atoms that have identical coordinates to core atoms.  This is the max
 // distance (in MolModel coordinates) for two coordinates to be considered
 // "identical."
+// In SKETCH-2936, a distorted ring bond is 1.538 units long instead of the
+// fragment's nominal 1.5, leaving an endpoint mismatch of about 0.038. The
+// 0.05 tolerance accommodates this distortion and is about 3.3% of a bond
+// length.
 const double MAX_DIST_FOR_FRAG_OVERLAP = 0.05;
 
 // the dimensions of brackets around substance groups. BRAKETS_LONG_SIDE is
