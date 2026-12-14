@@ -539,11 +539,12 @@ class SKETCHER_API SketcherWidget : public QWidget
      * @param has_targets whether this shortcut will operate on a specific
      * subset of model objects
      * @param kv_pair SketcherModel key and value to set if there is currently
-     * no workspace selection
-     * @param kv_pairs SketcherModel kays and values to ping if has_targets is
-     * true
-     * @param targets the model objects to apply kV_pairs (and kv_pair if
-     * there's a selection) to
+     * no workspace selection, and to apply to targets if has_targets is true
+     * @param kv_pairs additional SketcherModel keys and values to set if there
+     * is currently no workspace selection. If there is a selection, only
+     * MONOMER_TOOL_TYPE (if present) will be set, which switches the side bar
+     * page without switching tools.
+     * @param targets the model objects to apply kv_pair to
      */
     void updateModelForKeyboardShortcut(
         const bool has_targets, const std::pair<ModelKey, QVariant>& kv_pair,
@@ -571,6 +572,20 @@ class SKETCHER_API SketcherWidget : public QWidget
     bool handleAtomisticKeyboardShortcuts(QKeyEvent* event,
                                           const QPointF& cursor_pos,
                                           const ModelObjsByType& targets);
+
+    /**
+     * Process keyboard shortcuts when the monomeric tools are active. If the
+     * selected or hovered monomers are all amino acids or all nucleic acids,
+     * then the key press is interpreted for that type of monomer, and the side
+     * bar is switched to the matching page if needed. Otherwise, the key press
+     * is interpreted for the current side bar page.
+     *
+     * @note see handleCommonKeyboardShortcuts for param documentation
+     */
+    bool handleMonomericKeyboardShortcuts(QKeyEvent* event,
+                                          const QPointF& cursor_pos,
+                                          const ModelObjsByType& targets);
+
     /**
      * Process keyboard shortcuts when the monomeric amino acid tools are active
      *
