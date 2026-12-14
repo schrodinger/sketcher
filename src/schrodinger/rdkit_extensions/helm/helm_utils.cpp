@@ -136,7 +136,8 @@ extract_helm_polymer(const RDKit::ROMol& mol, const std::string& polymer_id)
         ->getChainId();
 }
 
-/** Treat inline SMILES monomers as bases, matching Sketcher's classification. */
+/** Treat inline SMILES monomers as bases, matching Sketcher's classification.
+ */
 static bool is_na_base(const RDKit::Atom* atom)
 {
     bool is_smiles = false;
