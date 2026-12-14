@@ -532,6 +532,31 @@ void mutateMonomer(RDKit::ROMol& monomer_mol, const unsigned int monomer_idx,
     res_info->setResidueName(helm_symbol_str);
 }
 
+void replaceSmilesMonomersWithDatabaseMonomers(RDKit::ROMol& monomer_mol)
+{
+    const auto& db = MonomerDatabase::instance();
+    for (auto* atom : monomer_mol.atoms()) {
+        bool is_smiles = false;
+        if (!atom->getPropIfPresent(SMILES_MONOMER, is_smiles) || !is_smiles) {
+            continue;
+        }
+        ChainType chain_type;
+        try {
+            chain_type = getChainType(*atom);
+        } catch (const std::out_of_range&) {
+            // Unknown polymer types such as BLOB do not have a monomer DB
+            // namespace, so keep their inline structures unchanged.
+            continue;
+        }
+        const auto smiles = atom->getProp<std::string>(ATOM_LABEL);
+        if (const auto db_monomer =
+                db.findMonomerBySmiles(smiles, chain_type)) {
+            mutateMonomer(monomer_mol, atom->getIdx(), db_monomer->symbol,
+                          /*is_smiles=*/false);
+        }
+    }
+}
+
 size_t addMonomer(RDKit::RWMol& monomer_mol, std::string_view name,
                   int residue_number, std::string_view chain_id,
                   MonomerType monomer_type)

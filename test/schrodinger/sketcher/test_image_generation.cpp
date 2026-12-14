@@ -99,6 +99,28 @@ BOOST_AUTO_TEST_CASE(test_image_gen_unknown_monomer)
 }
 
 /**
+ * Unlike importing text into the Sketcher, generating an image from text keeps
+ * inline SMILES monomers as given, even if they're equivalent to a monomer from
+ * the monomer database
+ */
+BOOST_AUTO_TEST_CASE(test_image_gen_keeps_smiles_monomers)
+{
+    // this inline SMILES monomer is equivalent to alanine
+    const std::string helm =
+        "PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|]}$$$$V2.0";
+    RenderOptions opts;
+    const auto text_svg = get_image_bytes(helm, ImageFormat::SVG, opts);
+    // generating an image from a molecule never replaces SMILES monomers
+    const auto mol = rdkit_extensions::to_rdkit(helm);
+    const auto mol_svg = get_image_bytes(*mol, ImageFormat::SVG, opts);
+    const auto alanine_svg = get_image_bytes(std::string("PEPTIDE1{A}$$$$V2.0"),
+                                             ImageFormat::SVG, opts);
+    BOOST_TEST(!text_svg.isEmpty());
+    BOOST_CHECK(text_svg == mol_svg);
+    BOOST_CHECK(text_svg != alanine_svg);
+}
+
+/**
  * Check actual bead bounds and model backbone clearance for a horizontal
  * peptide. Return its edge-to-edge gaps for comparison across label sizes.
  */

@@ -24,9 +24,15 @@ import {
 import { Sketcher } from './sketcher/wrappers/sketcher.js';
 import { setFilePickerResult } from './sketcher/wrappers/sketcher_wasm.js';
 
-export const PEPTIDE = '*NCC(=O)* |$_R1;;;;;_R2$|';
+// Custom structures. None of these may match a monomer in the core monomer
+// database (or in a test's custom monomer database), because a sketched
+// structure that matches a database monomer becomes that monomer instead of a
+// custom monomer (SKETCH-2869).
+// beta-alanine
+export const PEPTIDE = '*NCCC(=O)* |$_R1;;;;;;_R2$|';
 export const BRANCHED_PEPTIDE = '*NC(C*)C(=O)* |$_R1;;;;_R3;;;_R2$|';
-export const BASE = '*n1cnc2c(N)ncnc21 |$_R1;;;;;;;;;;$|';
+// N6-methyladenine
+export const BASE = '*n1cnc2c(NC)ncnc21 |$_R1;;;;;;;;;;;$|';
 export const CHEM = '*CC(*)C* |$_R1;;;_R2;;_R3$|';
 
 export async function openMonomerSketcher(page) {
