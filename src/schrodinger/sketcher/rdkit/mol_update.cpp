@@ -129,6 +129,24 @@ assign_chiral_types_from_bond_dirs_preserving_explicit_hs(RDKit::RWMol& mol)
 }
 
 /**
+ * @return whether any bond that shares an atom with the given bond satisfies
+ * the given predicate. The given bond itself is not tested.
+ */
+template <typename T>
+static bool has_adjacent_bond(const RDKit::Bond& bond, const T& predicate)
+{
+    const auto& mol = bond.getOwningMol();
+    for (auto atom : {bond.getBeginAtom(), bond.getEndAtom()}) {
+        for (auto adjacent_bond : mol.atomBonds(atom)) {
+            if (adjacent_bond != &bond && predicate(*adjacent_bond)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * @return whether the given bond is a double bond that RDKit's
  * setDoubleBondNeighborDirections() will consider for E/Z stereochemistry.
  * This mirrors RDKit's isBondCandidateForStereo(), which isn't exported.
@@ -161,18 +179,9 @@ static bool is_stereo_double_bond_candidate(const RDKit::Bond& bond)
 static void clear_wedges_adjacent_to_stereo_double_bonds(RDKit::RWMol& mol)
 {
     for (auto bond : mol.bonds()) {
-        if (!rdkit_extensions::is_wedge_or_dash(*bond)) {
-            continue;
-        }
-        for (auto atom : {bond->getBeginAtom(), bond->getEndAtom()}) {
-            auto atom_bonds = mol.atomBonds(atom);
-            if (std::any_of(
-                    atom_bonds.begin(), atom_bonds.end(), [](auto atom_bond) {
-                        return is_stereo_double_bond_candidate(*atom_bond);
-                    })) {
-                bond->setBondDir(RDKit::Bond::BondDir::NONE);
-                break;
-            }
+        if (rdkit_extensions::is_wedge_or_dash(*bond) &&
+            has_adjacent_bond(*bond, is_stereo_double_bond_candidate)) {
+            bond->setBondDir(RDKit::Bond::BondDir::NONE);
         }
     }
 }
@@ -196,14 +205,15 @@ assign_stereochemistry_with_bond_directions_and_coordinates(RDKit::RWMol& mol)
     was_crossed_double.reserve(mol.getNumBonds());
     for (auto bond : mol.bonds()) {
         bond_dirs.push_back(bond->getBondDir());
-        // SKETCH-2759: a double bond explicitly marked as crossed (V2000
-        // stereo flag 3 / V3000 CFG=2) reaches us with Stereo=STEREOANY but
-        // BondDir=NONE — assignStereochemistry's stereoPerception clears
-        // BondDir while preserving Stereo. Snapshot either marker so we can
-        // restore the canonical pair after the cleanIt=true pass below.
-        was_crossed_double.push_back(
-            bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY ||
-            bond->getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE);
+        // SKETCH-2759: crossed double bonds are marked with EITHERDOUBLE (see
+        // mark_input_crossed_double_bonds). assignStereochemistry's
+        // stereoPerception replaces that with STEREOANY and may then clear it,
+        // so snapshot it so we can restore the canonical pair after the
+        // cleanIt=true pass below. Note that STEREOANY on its own doesn't mean
+        // that the bond is crossed, since RDKit also uses it for a double bond
+        // next to a wavy bond.
+        was_crossed_double.push_back(bond->getBondDir() ==
+                                     RDKit::Bond::BondDir::EITHERDOUBLE);
 
         if (bond->getBondDir() == RDKit::Bond::BondDir::ENDDOWNRIGHT ||
             bond->getBondDir() == RDKit::Bond::BondDir::ENDUPRIGHT) {
@@ -312,12 +322,51 @@ static void clear_abs_labels_with_unresolved_cip(RDKit::RWMol& mol)
 }
 
 /**
+ * @return whether the given bond is a wavy single bond. This includes bonds
+ * read from a molblock that RDKit has marked as having unknown stereochemistry
+ * but hasn't (yet) given an UNKNOWN bond direction.
+ */
+static bool is_wavy_single_bond(const RDKit::Bond& bond)
+{
+    if (bond.getBondType() != RDKit::Bond::SINGLE) {
+        return false;
+    }
+    int unknown_stereo = 0;
+    return bond.getBondDir() == RDKit::Bond::BondDir::UNKNOWN ||
+           (bond.getPropIfPresent(RDKit::common_properties::_UnknownStereo,
+                                  unknown_stereo) &&
+            unknown_stereo);
+}
+
+/**
+ * Give the crossed double bonds of an input molecule the EITHERDOUBLE bond
+ * direction, which is what the Sketcher uses to mark and draw crossed double
+ * bonds (SKETCH-2759). Crossed double bonds from a molblock (V2000 stereo flag
+ * 3 / V3000 CFG=2) or from CXSMILES (ctu) reach us with STEREOANY and no bond
+ * direction. However, RDKit also uses STEREOANY for a double bond next to a
+ * wavy bond, and those double bonds aren't crossed, since the wavy bond already
+ * shows that the stereochemistry is unknown.
+ */
+static void mark_input_crossed_double_bonds(RDKit::ROMol& mol)
+{
+    for (auto bond : mol.bonds()) {
+        if (bond->getBondType() == RDKit::Bond::DOUBLE &&
+            bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY &&
+            !has_adjacent_bond(*bond, is_wavy_single_bond)) {
+            bond->setBondDir(RDKit::Bond::BondDir::EITHERDOUBLE);
+        }
+    }
+}
+
+/**
  * Called once when a mol is first brought into the sketcher
  */
 void prepare_mol(RDKit::ROMol& mol)
 {
     // Make sure valences are available.
     mol.updatePropertyCache(false);
+
+    mark_input_crossed_double_bonds(mol);
 
     // Add 2D coordinates only if the molecule does not already have them
     // present (ie specified via molblock, SMILES extension, etc.) Note that

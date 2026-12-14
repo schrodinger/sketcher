@@ -591,8 +591,9 @@ static void replace_with_single_bond(RDKit::RWMol& mol,
 
 /**
  * Make sure that the double bond of E_STYRYL_CYCLOPROPANE has the specified
- * stereochemistry and CIP label, and that it has a stereo annotation (which is
- * what the Sketcher displays) if and only if it has a CIP label
+ * stereochemistry and CIP label, that it has a stereo annotation (which is
+ * what the Sketcher displays) if and only if it has a CIP label, and that it
+ * isn't drawn as a crossed bond
  */
 static void check_double_bond_stereo(const RDKit::ROMol& mol,
                                      const RDKit::Bond::BondStereo exp_stereo,
@@ -601,6 +602,7 @@ static void check_double_bond_stereo(const RDKit::ROMol& mol,
     auto bond =
         mol.getBondBetweenAtoms(DOUBLE_BOND_ATOM_IDX - 1, DOUBLE_BOND_ATOM_IDX);
     BOOST_TEST(bond->getStereo() == exp_stereo);
+    BOOST_TEST(bond->getBondDir() != RDKit::Bond::BondDir::EITHERDOUBLE);
     std::string cip;
     if (bond->getPropIfPresent(RDKit::common_properties::_CIPCode, cip)) {
         BOOST_TEST(exp_cip.has_value());
@@ -647,7 +649,9 @@ BOOST_DATA_TEST_CASE(test_wedge_next_to_double_bond_keeps_double_bond_stereo,
 /**
  * A wavy bond next to a double bond means that the double bond's
  * stereochemistry is unknown, so the double bond must not get an E/Z label.
- * This applies regardless of which end of the bond the wavy bond starts at.
+ * The double bond must not be turned into a crossed bond, though, since that
+ * would remain after the wavy bond is removed. This applies regardless of which
+ * end of the bond the wavy bond starts at.
  */
 BOOST_DATA_TEST_CASE(test_wavy_bond_next_to_double_bond_removes_ez_label,
                      bdata::make({true, false}), wavy_starts_at_double_bond)
@@ -663,6 +667,69 @@ BOOST_DATA_TEST_CASE(test_wavy_bond_next_to_double_bond_removes_ez_label,
                              std::nullopt);
     auto bond = mol->getBondBetweenAtoms(begin_idx, end_idx);
     BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::UNKNOWN);
+
+    // make sure nothing changes when the molecule is edited elsewhere
+    update_molecule_on_change(*mol);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOANY,
+                             std::nullopt);
+    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::UNKNOWN);
+
+    // removing the wavy bond should restore the E/Z stereochemistry
+    replace_with_single_bond(*mol, begin_idx, end_idx,
+                             RDKit::Bond::BondDir::NONE);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOTRANS, "E");
+}
+
+/**
+ * @return a V2000 molblock for but-2-ene with a wavy bond between atoms 1 and 2
+ * (indices 0 and 1), which is next to the double bond
+ * @param wavy_starts_at_double_bond Whether the wavy bond should start at the
+ * double bond atom (instead of ending there)
+ */
+static std::string get_butene_with_wavy_bond(bool wavy_starts_at_double_bond)
+{
+    std::string wavy_bond =
+        wavy_starts_at_double_bond ? "  2  1  1  4" : "  1  2  1  4";
+    return R"(
+     RDKit          2D
+
+  4  3  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    2.5981    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    3.8971    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+)" + wavy_bond +
+           R"(
+  2  3  2  0
+  3  4  1  0
+M  END
+)";
+}
+
+/**
+ * RDKit's molblock parser gives a double bond next to a wavy bond STEREOANY,
+ * which is the same stereo as a crossed double bond. Make sure that this
+ * double bond isn't turned into a crossed bond when the molblock is imported.
+ */
+BOOST_DATA_TEST_CASE(test_import_wavy_bond_next_to_double_bond,
+                     bdata::make({true, false}), wavy_starts_at_double_bond)
+{
+    auto mol = rdkit_extensions::to_rdkit(
+        get_butene_with_wavy_bond(wavy_starts_at_double_bond),
+        rdkit_extensions::Format::MDL_MOLV2000);
+    prepare_mol(*mol);
+    update_molecule_on_change(*mol);
+    // make sure nothing changes when the molecule is edited
+    update_molecule_on_change(*mol);
+
+    auto double_bond = mol->getBondBetweenAtoms(1, 2);
+    BOOST_TEST(
+        (double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY ||
+         double_bond->getStereo() == RDKit::Bond::BondStereo::STEREONONE));
+    BOOST_TEST(double_bond->getBondDir() != RDKit::Bond::BondDir::EITHERDOUBLE);
+    BOOST_TEST(!double_bond->hasProp(RDKit::common_properties::_CIPCode));
+    BOOST_TEST(mol->getBondBetweenAtoms(0, 1)->getBondDir() ==
+               RDKit::Bond::BondDir::UNKNOWN);
 }
 
 // A molecule with both a stereo double bond (atoms 6 and 7) and an
