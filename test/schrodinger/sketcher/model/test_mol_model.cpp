@@ -49,6 +49,7 @@
 #include "schrodinger/sketcher/rdkit/monomeric.h"
 #include "schrodinger/sketcher/rdkit/rgroup.h"
 #include "schrodinger/sketcher/rdkit/s_group_constants.h"
+#include "schrodinger/sketcher/molviewer/constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/monomer_utils.h"
 #include "schrodinger/sketcher/rdkit/atoms_and_bonds.h"
@@ -2884,6 +2885,49 @@ $$$$
     BOOST_TEST(mol->getNumBonds() == 11);
     BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(3)) == 3);
     BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(4)) == 3);
+}
+
+/**
+ * Choose the closest overlapping neighbor regardless of neighbor order, and
+ * only continue matching through that neighbor.
+ */
+BOOST_DATA_TEST_CASE(test_fragment_uses_closest_overlapping_neighbor,
+                     boost::unit_test::data::make({1u, 3u}), near_idx)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    auto core = rdkit_extensions::to_rdkit("C(CC)CC");
+    prepare_mol(*core);
+    auto far_idx = near_idx == 1u ? 3u : 1u;
+    auto& core_conf = core->getConformer();
+    core_conf.setAtomPos(0, {0, 0, 0});
+    core_conf.setAtomPos(
+        near_idx, {BOND_LENGTH, MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(
+        near_idx + 1,
+        {BOND_LENGTH, BOND_LENGTH + MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(
+        far_idx, {BOND_LENGTH, 3 * MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    // This atom overlaps the fragment's terminal N, but is reachable only
+    // through the farther candidate and must not be included in the mapping.
+    core_conf.setAtomPos(far_idx + 1, {2 * BOND_LENGTH, 0, 0});
+    model.addMol(*core, "Import molecule", /* reposition_mol = */ false);
+    auto* mol = model.getMol();
+
+    auto frag = rdkit_extensions::to_rdkit("*CCN |$_AP1;;;$|");
+    prepare_mol(*frag);
+    auto& frag_conf = frag->getConformer();
+    frag_conf.setAtomPos(1, {0, 0, 0});
+    frag_conf.setAtomPos(2, {BOND_LENGTH, 0, 0});
+    frag_conf.setAtomPos(3, {2 * BOND_LENGTH, 0, 0});
+    model.addFragment(*frag, mol->getAtomWithIdx(0));
+
+    BOOST_TEST(mol->getNumAtoms() == 6);
+    BOOST_TEST(mol->getNumBonds() == 5);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(near_idx)) == 3);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(far_idx)) == 2);
+    BOOST_TEST(mol->getAtomWithIdx(far_idx + 1)->getAtomicNum() == 6);
+    BOOST_TEST(get_mol_text(&model, Format::SMILES) == "CCCC(C)N");
 }
 
 /**

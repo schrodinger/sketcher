@@ -609,15 +609,21 @@ static AtomToAtomMap get_fragment_to_core_atom_map(
             }
             const auto& frag_neighbor_coords =
                 frag_conf.getAtomPos(frag_neighbor->getIdx());
+            const RDKit::Atom* closest_core_neighbor = nullptr;
+            auto closest_dist = MAX_DIST_FOR_FRAG_OVERLAP;
             for (auto* core_neighbor : core.atomNeighbors(core_atom)) {
                 const auto& core_neighbor_coords =
                     core_conf.getAtomPos(core_neighbor->getIdx());
                 auto dist =
                     (frag_neighbor_coords - core_neighbor_coords).length();
-                if (dist <= MAX_DIST_FOR_FRAG_OVERLAP) {
-                    frag_atom_to_core_atom[frag_neighbor] = core_neighbor;
-                    to_examine.emplace(frag_neighbor, core_neighbor);
+                if (dist <= closest_dist) {
+                    closest_dist = dist;
+                    closest_core_neighbor = core_neighbor;
                 }
+            }
+            if (closest_core_neighbor != nullptr) {
+                frag_atom_to_core_atom[frag_neighbor] = closest_core_neighbor;
+                to_examine.emplace(frag_neighbor, closest_core_neighbor);
             }
         }
     }
