@@ -2901,13 +2901,13 @@ BOOST_DATA_TEST_CASE(test_fragment_uses_closest_overlapping_neighbor,
     auto far_idx = near_idx == 1u ? 3u : 1u;
     auto& core_conf = core->getConformer();
     core_conf.setAtomPos(0, {0, 0, 0});
-    core_conf.setAtomPos(
-        near_idx, {BOND_LENGTH, MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(near_idx,
+                         {BOND_LENGTH, MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
     core_conf.setAtomPos(
         near_idx + 1,
         {BOND_LENGTH, BOND_LENGTH + MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
-    core_conf.setAtomPos(
-        far_idx, {BOND_LENGTH, 3 * MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(far_idx,
+                         {BOND_LENGTH, 3 * MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
     // This atom overlaps the fragment's terminal N, but is reachable only
     // through the farther candidate and must not be included in the mapping.
     core_conf.setAtomPos(far_idx + 1, {2 * BOND_LENGTH, 0, 0});
