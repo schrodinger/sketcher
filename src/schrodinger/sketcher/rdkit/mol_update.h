@@ -26,6 +26,12 @@ namespace sketcher
 SKETCHER_API void prepare_mol(RDKit::ROMol& mol);
 
 /**
+ * Clear STEREOANY left behind when a selection excludes a wavy neighbor.
+ * Only use on Sketcher molecules, where EITHERDOUBLE identifies crossed bonds.
+ */
+void clear_orphaned_double_bond_stereo(RDKit::ROMol& mol);
+
+/**
  * Parse an extended SMILES string, such as a SMILES monomer's residue name or a
  * monomer's SMILES from the monomer database, and prepare the resulting
  * molecule with prepare_mol(). The SMILES is used as-is, so any capping groups

@@ -133,8 +133,8 @@ assign_chiral_types_from_bond_dirs_preserving_explicit_hs(RDKit::RWMol& mol)
  * @return whether any bond that shares an atom with the given bond satisfies
  * the given predicate. The given bond itself is not tested.
  */
-template <typename T>
-static bool has_adjacent_bond(const RDKit::Bond& bond, const T& predicate)
+template <typename T> static bool
+has_adjacent_bond_matching(const RDKit::Bond& bond, const T& predicate)
 {
     const auto& mol = bond.getOwningMol();
     for (auto atom : {bond.getBeginAtom(), bond.getEndAtom()}) {
@@ -303,6 +303,23 @@ static bool is_wavy_single_bond(const RDKit::Bond& bond)
             unknown_stereo);
 }
 
+static bool has_unknown_stereo_without_wavy_neighbor(const RDKit::Bond& bond)
+{
+    return bond.getBondType() == RDKit::Bond::DOUBLE &&
+           bond.getStereo() == RDKit::Bond::STEREOANY &&
+           !has_adjacent_bond_matching(bond, is_wavy_single_bond);
+}
+
+void clear_orphaned_double_bond_stereo(RDKit::ROMol& mol)
+{
+    for (auto bond : mol.bonds()) {
+        if (bond->getBondDir() != RDKit::Bond::EITHERDOUBLE &&
+            has_unknown_stereo_without_wavy_neighbor(*bond)) {
+            bond->setStereo(RDKit::Bond::STEREONONE);
+        }
+    }
+}
+
 /**
  * Give the crossed double bonds of an input molecule the EITHERDOUBLE bond
  * direction, which is what the Sketcher uses to mark and draw crossed double
@@ -310,14 +327,14 @@ static bool is_wavy_single_bond(const RDKit::Bond& bond)
  * 3 / V3000 CFG=2) or from CXSMILES (ctu) reach us with STEREOANY and no bond
  * direction. However, RDKit also uses STEREOANY for a double bond next to a
  * wavy bond, and those double bonds aren't crossed, since the wavy bond already
- * shows that the stereochemistry is unknown.
+ * shows that the stereochemistry is unknown. If the input specifies both,
+ * RDKit leaves us no way to distinguish the two sources of STEREOANY, so
+ * the wavy bond takes precedence.
  */
 static void mark_input_crossed_double_bonds(RDKit::ROMol& mol)
 {
     for (auto bond : mol.bonds()) {
-        if (bond->getBondType() == RDKit::Bond::DOUBLE &&
-            bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY &&
-            !has_adjacent_bond(*bond, is_wavy_single_bond)) {
+        if (has_unknown_stereo_without_wavy_neighbor(*bond)) {
             bond->setBondDir(RDKit::Bond::BondDir::EITHERDOUBLE);
         }
     }
