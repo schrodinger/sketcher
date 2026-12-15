@@ -6,7 +6,11 @@
 
 #define BOOST_TEST_MODULE rdkit_extensions_coarse_grain
 
+#include <boost/test/data/test_case.hpp>
 #include <boost/test/unit_test.hpp>
+
+#include <string>
+#include <vector>
 
 #include <rdkit/GraphMol/FileParsers/FileParsers.h>
 #include <rdkit/GraphMol/GraphMol.h>
@@ -24,6 +28,7 @@
 #include "test_common.h"
 
 using namespace schrodinger::rdkit_extensions;
+namespace bdata = boost::unit_test::data;
 
 BOOST_AUTO_TEST_CASE(TestBasicCoarseGrainMol)
 {
@@ -449,6 +454,59 @@ BOOST_AUTO_TEST_CASE(Test_mutate_monomer)
         auto monomer_mol = to_rdkit("PEPTIDE1{A'11'}$$$$V2.0", Format::HELM);
         BOOST_CHECK_THROW(mutateMonomer(*monomer_mol, 1, "G"),
                           std::runtime_error);
+    }
+}
+
+BOOST_DATA_TEST_CASE(
+    test_replace_smiles_monomers_with_database_monomers,
+    bdata::make(std::vector<std::string>{
+        // inline SMILES that are equivalent to a database monomer
+        R"(PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|]}$$$$V2.0)",
+        R"(PEPTIDE1{A.[[*:2]C(=O)[C@H](C)N([*:1])C].G}$$$$V2.0)",
+        R"(PEPTIDE1{[C[C@@H](N*)C(*)=O |$;;;_R1;;_R2;;$|].[O=C(*)[C@@H](C(C)C)N* |$;;_R2;;;;;;_R1;$|].[O=C(*)[C@@H](CC(C)C)N* |$;;_R2;;;;;;;_R1;$|]}$$$$V2.0)",
+        R"(RNA1{R(C)[OP([*:1])([*:2])=O]}$$$$V2.0)",
+        // inline SMILES that aren't equivalent to any database monomer
+        R"(PEPTIDE1{A.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0)",
+        R"(CHEM1{[[*:1]OCCCCC=C]}$$$$V2.0)",
+        // no inline SMILES
+        R"(PEPTIDE1{A.G.C}$$$$V2.0)",
+    }) ^ bdata::make(std::vector<std::string>{
+             R"(PEPTIDE1{A}$$$$V2.0)",
+             R"(PEPTIDE1{A.[meA].G}$$$$V2.0)",
+             R"(PEPTIDE1{[dA].[dV].[dL]}$$$$V2.0)",
+             R"(RNA1{R(C)P}$$$$V2.0)",
+             R"(PEPTIDE1{A.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0)",
+             R"(CHEM1{[[*:1]OCCCCC=C]}$$$$V2.0)",
+             R"(PEPTIDE1{A.G.C}$$$$V2.0)",
+         }),
+    input_helm, expected_helm)
+{
+    auto monomer_mol = to_rdkit(input_helm, Format::HELM);
+    replaceSmilesMonomersWithDatabaseMonomers(*monomer_mol);
+    BOOST_TEST(to_string(*monomer_mol, Format::HELM) == expected_helm);
+}
+
+BOOST_AUTO_TEST_CASE(test_replace_smiles_monomers_with_database_monomers_props)
+{
+    {
+        auto monomer_mol =
+            to_rdkit("PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G}$$$$V2.0",
+                     Format::HELM);
+        // HELM import alone keeps the inline SMILES monomer
+        const auto* monomer = monomer_mol->getAtomWithIdx(0);
+        BOOST_TEST(monomer->getProp<bool>(SMILES_MONOMER));
+
+        replaceSmilesMonomersWithDatabaseMonomers(*monomer_mol);
+        BOOST_TEST(monomer->getProp<std::string>(ATOM_LABEL) == "A");
+        BOOST_TEST(!monomer->getProp<bool>(SMILES_MONOMER));
+        BOOST_TEST(monomer->getMonomerInfo()->getResidueName() == "A");
+        BOOST_TEST(monomer_mol->getNumBonds() == 1u);
+    }
+    {
+        // atomistic molecules are left unchanged
+        auto atomistic_mol = RDKit::v2::SmilesParse::MolFromSmiles("CCO");
+        replaceSmilesMonomersWithDatabaseMonomers(*atomistic_mol);
+        BOOST_TEST(RDKit::MolToSmiles(*atomistic_mol) == "CCO");
     }
 }
 

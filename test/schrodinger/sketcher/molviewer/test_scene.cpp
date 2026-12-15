@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QGraphicsSceneDragDropEvent>
+#include <QGraphicsSceneHelpEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
@@ -21,6 +22,7 @@
 #include <QUrl>
 #include <QWidget>
 
+#include "../monomer_database_test_helpers.h"
 #include "../test_common.h"
 #include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/helm.h"
@@ -170,6 +172,53 @@ void count_visible_atoms(const std::shared_ptr<Scene> test_scene,
             }
         }
     }
+}
+
+/**
+ * Make sure that a monomer's tool tip is generated when the user hovers over
+ * it (SKETCH-2903)
+ */
+BOOST_AUTO_TEST_CASE(test_monomer_tool_tips)
+{
+    ResetMonomerDatabase reset_database;
+    load_custom_monomers(R"([{"symbol": "ttAla", "polymer_type": "PEPTIDE",
+        "natural_analog": "A", "smiles": "CC(C)(C)[C@H](N[H:1])C(=O)[OH:2]",
+        "name": "Tool tip alanine", "monomer_type": "Backbone",
+        "author": "Test"}])",
+                         1);
+    auto scene = TestScene::getScene();
+    import_mol_text(scene->m_mol_model, "PEPTIDE1{A.[dA].[ttAla]}$$$$V2.0",
+                    Format::HELM);
+    auto get_item = [&scene](const unsigned int atom_idx) {
+        const auto* atom =
+            scene->m_mol_model->getMol()->getAtomWithIdx(atom_idx);
+        auto* item = dynamic_cast<AbstractMonomerItem*>(
+            scene->m_atom_to_atom_item.at(atom));
+        BOOST_REQUIRE(item != nullptr);
+        return item;
+    };
+    auto hover = [&scene](const QGraphicsItem* item) {
+        QGraphicsSceneHelpEvent event(QEvent::GraphicsSceneHelp);
+        event.setScenePos(item->scenePos());
+        scene->helpEvent(&event);
+    };
+
+    // tool tips aren't generated until they're needed
+    auto* d_ala_item = get_item(1);
+    BOOST_TEST(d_ala_item->toolTip().isEmpty());
+    hover(d_ala_item);
+    BOOST_TEST(d_ala_item->toolTip().contains("<img"));
+    BOOST_TEST(d_ala_item->toolTip().contains("dA: D-Alanine (A analog)"));
+
+    auto* ala_item = get_item(0);
+    hover(ala_item);
+    BOOST_TEST(ala_item->toolTip().isEmpty());
+
+    auto* tt_ala_item = get_item(2);
+    hover(tt_ala_item);
+    BOOST_TEST(tt_ala_item->toolTip().contains("<img"));
+    BOOST_TEST(
+        tt_ala_item->toolTip().contains("ttAla: Tool tip alanine (A analog)"));
 }
 
 BOOST_AUTO_TEST_CASE(test_all_atoms_shown)

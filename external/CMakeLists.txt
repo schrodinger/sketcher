@@ -405,7 +405,11 @@ generate_git_patch_command(
   # On WASM, prevent a click on a popup from reordering the open popups, as this
   # leads to a child popup that can't be closed by clicking on its parent popup.
   # Reported as QTBUG-152514.
-  qt_nested_popup_focus.patch)
+  qt_nested_popup_focus.patch
+  # On WASM, keep a color scheme set via QStyleHints::setColorScheme() when the
+  # browser's color scheme changes. Without this, Sketcher's menus and dialogs
+  # switch to a dark palette (LDID8-2141). Fixed upstream in Qt 6.12.2 and 6.13.
+  qt_QTBUG-152277.patch)
 
 set_cmake_arg(QT_BUILD_SUBMODULES ${QT_GIT_SUBMODULES})
 ExternalProject_Add(

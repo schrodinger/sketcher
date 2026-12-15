@@ -8,6 +8,7 @@
 #include <rdkit/GraphMol/SubstanceGroup.h>
 #include <QApplication>
 #include <QFont>
+#include <QGraphicsSceneHelpEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QMimeData>
 #include <QPainter>
@@ -457,6 +458,16 @@ void Scene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
     m_scene_tool->mouseReleaseEvent(event);
     event->accept();
     m_scene_tool_from_mouse_press = nullptr;
+}
+
+void Scene::helpEvent(QGraphicsSceneHelpEvent* event)
+{
+    for (auto* item : items(event->scenePos())) {
+        if (auto* monomer_item = dynamic_cast<AbstractMonomerItem*>(item)) {
+            monomer_item->ensureToolTipPopulated();
+        }
+    }
+    QGraphicsScene::helpEvent(event);
 }
 
 void Scene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)

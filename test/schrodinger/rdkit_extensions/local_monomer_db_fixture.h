@@ -84,3 +84,15 @@ class LocalMonomerDbFixture
 };
 
 std::string LocalMonomerDbFixture::test_custom_monomer_db;
+
+/**
+ * Undo any changes to the monomer database when the test that owns this
+ * object finishes, even if the test fails
+ */
+struct ResetMonomerDatabase {
+    ~ResetMonomerDatabase()
+    {
+        schrodinger::rdkit_extensions::MonomerDatabase::instance()
+            .resetMonomerDefinitions();
+    }
+};

@@ -544,33 +544,45 @@ void MonomerToolWidget::onAminoAcidClicked(QAbstractButton* button)
 void MonomerToolWidget::onCustomMonomerDialogAccepted(
     const std::string& smiles, const rdkit_extensions::ChainType monomer_type)
 {
-    auto model = getModel();
-    auto custom_monomer_value = QVariant::fromValue(
-        std::make_pair(QString::fromStdString(smiles), monomer_type));
-    if (!model->hasActiveSelection()) {
-        // there's no selection, so we switch to the custom monomer tool with
-        // the new monomer
-        std::unordered_map<ModelKey, QVariant> values = {
-            {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
-            {ModelKey::DRAW_TOOL,
-             QVariant::fromValue(DrawTool::CUSTOM_MONOMER)},
-            {ModelKey::CUSTOM_MONOMER, custom_monomer_value}};
-        if (monomer_type != rdkit_extensions::ChainType::CHEM) {
-            // switch to the AMINO or NUCLEIC tab to match the custom monomer's
-            // type
-            auto monomer_tool_type =
-                monomer_type == rdkit_extensions::ChainType::PEPTIDE
-                    ? MonomerToolType::AMINO_ACID
-                    : MonomerToolType::NUCLEIC_ACID;
-            values.insert({ModelKey::MONOMER_TOOL_TYPE,
-                           QVariant::fromValue(monomer_tool_type)});
-        }
-        model->setValues(values);
-    } else {
-        // setValue also pings the model to mutate the selection, while
-        // remembering the custom monomer for the next time the dialog opens.
-        model->setValue(ModelKey::CUSTOM_MONOMER, custom_monomer_value);
+    const auto database_monomer =
+        rdkit_extensions::MonomerDatabase::instance().findMonomerBySmiles(
+            smiles, monomer_type);
+    if (database_monomer) {
+        // The structure is already in the database, so use the database monomer
+        // instead of a SMILES monomer. This either activates it (through the
+        // side bar button if the user drew a standard monomer (e.g. alanine or
+        // dA), or through the monomer database button otherwise) or, if there's
+        // a selection, mutates the selected monomers.
+        activateMonomerTool(*database_monomer);
+        return;
     }
+
+    auto model = getModel();
+    const auto custom_monomer_value = QVariant::fromValue(
+        std::make_pair(QString::fromStdString(smiles), monomer_type));
+    if (model->hasActiveSelection()) {
+        // setValue pings the model, which mutates the selection. The draw tool
+        // is left unchanged.
+        model->setValue(ModelKey::CUSTOM_MONOMER, custom_monomer_value);
+        return;
+    }
+
+    // there's no selection, so we switch to the custom monomer tool with the
+    // new monomer
+    std::unordered_map<ModelKey, QVariant> values = {
+        {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
+        {ModelKey::DRAW_TOOL, QVariant::fromValue(DrawTool::CUSTOM_MONOMER)},
+        {ModelKey::CUSTOM_MONOMER, custom_monomer_value}};
+    if (monomer_type != rdkit_extensions::ChainType::CHEM) {
+        // Switch to the matching polymer-type tab.
+        const auto monomer_tool_type =
+            monomer_type == rdkit_extensions::ChainType::PEPTIDE
+                ? MonomerToolType::AMINO_ACID
+                : MonomerToolType::NUCLEIC_ACID;
+        values.insert({ModelKey::MONOMER_TOOL_TYPE,
+                       QVariant::fromValue(monomer_tool_type)});
+    }
+    model->setValues(values);
 }
 
 void MonomerToolWidget::onNucleicAcidClicked(QAbstractButton* button)
@@ -651,7 +663,7 @@ MonomerDatabasePopup* MonomerToolWidget::getMonomerDatabasePopup()
             m_load_monomer_database_visible);
         configure_button_popup(ui->monomer_db_btn, m_monomer_db_popup);
         connect(m_monomer_db_popup, &MonomerDatabasePopup::monomerChosen, this,
-                &MonomerToolWidget::onMonomerDatabaseMonomerChosen);
+                &MonomerToolWidget::activateMonomerTool);
     }
     return m_monomer_db_popup;
 }
@@ -756,7 +768,7 @@ bool MonomerToolWidget::activatePopupMonomer(
     return false;
 }
 
-void MonomerToolWidget::onMonomerDatabaseMonomerChosen(
+void MonomerToolWidget::activateMonomerTool(
     const rdkit_extensions::MonomerID& monomer)
 {
     if (!activatePopupMonomer(monomer)) {
