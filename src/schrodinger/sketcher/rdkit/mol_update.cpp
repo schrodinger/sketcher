@@ -1,6 +1,7 @@
 #include "schrodinger/sketcher/rdkit/mol_update.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include <rdkit/GraphMol/Atropisomers.h>
@@ -136,28 +137,33 @@ static void
 assign_stereochemistry_with_bond_directions_and_coordinates(RDKit::RWMol& mol)
 {
     // Reset the calculated intermediate stereo markers RDKit uses in its stereo
-    // assignment so we can recalculate them from scratch. Also store
-    // UP/DOWN/WIGGLY bond directions so we can restore them after cleanIt=true.
+    // assignment so we can recalculate them from scratch. Save the bond
+    // directions used for display so we can restore them after assignment.
     for (auto atom : mol.atoms()) {
         atom->setChiralTag(RDKit::Atom::CHI_UNSPECIFIED);
     }
-    std::vector<RDKit::Bond::BondDir> bond_dirs;
-    bond_dirs.reserve(mol.getNumBonds());
-    std::vector<bool> was_crossed_double;
-    was_crossed_double.reserve(mol.getNumBonds());
+    std::vector<std::pair<RDKit::Bond*, RDKit::Bond::BondDir>>
+        display_bond_dirs;
+    std::vector<RDKit::Bond*> crossed_double_bonds;
     for (auto bond : mol.bonds()) {
-        bond_dirs.push_back(bond->getBondDir());
+        auto bond_dir = bond->getBondDir();
+        if (rdkit_extensions::is_wedge_or_dash(*bond) ||
+            bond_dir == RDKit::Bond::BondDir::EITHERDOUBLE ||
+            bond_dir == RDKit::Bond::BondDir::UNKNOWN) {
+            display_bond_dirs.emplace_back(bond, bond_dir);
+        }
         // SKETCH-2759: a double bond explicitly marked as crossed (V2000
         // stereo flag 3 / V3000 CFG=2) reaches us with Stereo=STEREOANY but
         // BondDir=NONE — assignStereochemistry's stereoPerception clears
         // BondDir while preserving Stereo. Snapshot either marker so we can
         // restore the canonical pair after the cleanIt=true pass below.
-        was_crossed_double.push_back(
-            bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY ||
-            bond->getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE);
+        if (bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY ||
+            bond_dir == RDKit::Bond::BondDir::EITHERDOUBLE) {
+            crossed_double_bonds.push_back(bond);
+        }
 
-        if (bond->getBondDir() == RDKit::Bond::BondDir::ENDDOWNRIGHT ||
-            bond->getBondDir() == RDKit::Bond::BondDir::ENDUPRIGHT) {
+        if (bond_dir == RDKit::Bond::BondDir::ENDDOWNRIGHT ||
+            bond_dir == RDKit::Bond::BondDir::ENDUPRIGHT) {
             bond->setBondDir(RDKit::Bond::BondDir::NONE);
         }
 
@@ -169,17 +175,30 @@ assign_stereochemistry_with_bond_directions_and_coordinates(RDKit::RWMol& mol)
     // Convert up/down bonds into parities
     assign_chiral_types_from_bond_dirs_preserving_explicit_hs(mol);
 
-    // Detect atropisomer chirality & clean up unwanted/redundant atrop markers:
-    // This is currently not done by assignStereochemistry()
+    // Detect and clean up atropisomers before RDKit uses them in stereo
+    // ranking.
     auto conf = mol.getConformer();
     RDKit::Atropisomers::detectAtropisomerChirality(mol, &conf);
     RDKit::MolOps::cleanupAtropisomers(mol);
 
-    // Calculate stereo bond cues from coordinates. RDKit can't calculate
-    // stereo bonds without these.
+    // RDKit skips wedged and dashed substituents when deriving E/Z from
+    // coordinates. Leave wavy bonds in place to signal unknown stereo.
+    for (auto bond : mol.bonds()) {
+        if (rdkit_extensions::is_wedge_or_dash(*bond)) {
+            bond->setBondDir(RDKit::Bond::BondDir::NONE);
+        }
+    }
     RDKit::MolOps::setDoubleBondNeighborDirections(mol, &conf);
+    RDKit::MolOps::setBondStereoFromDirections(mol);
 
-    // Assign stereo from those parities (primarily for bond stereo)
+    // With double-bond stereo recorded, restore wedges and dashes for the
+    // atropisomer detection in assignStereochemistry().
+    auto restore_display_bond_dirs = [&display_bond_dirs]() {
+        for (auto [bond, bond_dir] : display_bond_dirs) {
+            bond->setBondDir(bond_dir);
+        }
+    };
+    restore_display_bond_dirs();
     rdkit_extensions::UseModernStereoPerception use_modern_stereo;
 
     bool cleanIt = true;
@@ -188,22 +207,10 @@ assign_stereochemistry_with_bond_directions_and_coordinates(RDKit::RWMol& mol)
     RDKit::MolOps::assignStereochemistry(mol, cleanIt, force,
                                          flagPossibleStereoCenters);
 
-    // Restore bond directions. We want to preserve EITHERDOUBLE since
-    // it's what we use to draw crossed bonds.
-    auto bond_it = bond_dirs.begin();
-    auto crossed_it = was_crossed_double.begin();
-    for (auto bond : mol.bonds()) {
-        if (auto bond_dir = *bond_it++;
-            bond_dir == RDKit::Bond::BondDir::BEGINDASH ||
-            bond_dir == RDKit::Bond::BondDir::BEGINWEDGE ||
-            bond_dir == RDKit::Bond::BondDir::EITHERDOUBLE ||
-            bond_dir == RDKit::Bond::BondDir::UNKNOWN) {
-            bond->setBondDir(bond_dir);
-        }
-        if (*crossed_it++) {
-            bond->setBondDir(RDKit::Bond::BondDir::EITHERDOUBLE);
-            bond->setStereo(RDKit::Bond::BondStereo::STEREOANY);
-        }
+    restore_display_bond_dirs();
+    for (auto bond : crossed_double_bonds) {
+        bond->setBondDir(RDKit::Bond::BondDir::EITHERDOUBLE);
+        bond->setStereo(RDKit::Bond::BondStereo::STEREOANY);
     }
 }
 
