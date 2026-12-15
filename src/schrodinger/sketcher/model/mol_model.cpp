@@ -263,6 +263,9 @@ boost::shared_ptr<RDKit::ROMol> MolModel::getSelectedMolForExport()
         mol_copy.removeAtom(getAtomFromTag(atom_tag)->getIdx());
     }
     mol_copy.commitBatchEdit();
+    // Otherwise prepare_mol would interpret the leftover STEREOANY as a
+    // crossed double bond on paste.
+    clear_orphaned_double_bond_stereo(mol_copy);
     // Determine HELM-ness from the selection's atom content before stripping,
     // since stripping also clears the per-atom monomeric flags.
     const bool is_monomeric = contains_monomeric_atom(mol_copy);

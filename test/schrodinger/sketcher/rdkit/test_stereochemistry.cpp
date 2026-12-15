@@ -207,6 +207,23 @@ BOOST_AUTO_TEST_CASE(test_wedgeMolBonds_keep_existing_wedges)
 }
 
 /**
+ * Prepare a molecule the same way that MolModel::addMol does, update it twice
+ * (i.e. as if it were edited after import), and make sure that the bond
+ * between atoms 1 and 2 is still a crossed double bond
+ */
+static void check_crossed_double_bond_after_import(RDKit::RWMol& mol)
+{
+    prepare_mol(mol);
+    update_molecule_on_change(mol);
+    update_molecule_on_change(mol);
+
+    auto* bond = mol.getBondBetweenAtoms(1, 2);
+    BOOST_REQUIRE(bond != nullptr);
+    BOOST_TEST(bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY);
+    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE);
+}
+
+/**
  * SKETCH-2759: an MDL/SDF input that explicitly marks a stereogenic double
  * bond as crossed (V3000 CFG=2, V2000 stereo flag 3) must reach the sketcher
  * still tagged STEREOANY/EITHERDOUBLE. update_molecule_on_change re-runs
@@ -241,12 +258,7 @@ M  END
 
     auto mol = rdkit_extensions::to_rdkit(
         V3000_CROSSED, rdkit_extensions::Format::MDL_MOLV3000);
-    update_molecule_on_change(*mol);
-
-    auto* bond = mol->getBondBetweenAtoms(1, 2);
-    BOOST_REQUIRE(bond != nullptr);
-    BOOST_TEST(bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY);
-    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE);
+    check_crossed_double_bond_after_import(*mol);
 }
 
 BOOST_AUTO_TEST_CASE(test_paste_preserves_v2000_crossed_double_bond)
@@ -269,12 +281,18 @@ M  END
 
     auto mol = rdkit_extensions::to_rdkit(
         V2000_CROSSED, rdkit_extensions::Format::MDL_MOLV2000);
-    update_molecule_on_change(*mol);
+    check_crossed_double_bond_after_import(*mol);
+}
 
-    auto* bond = mol->getBondBetweenAtoms(1, 2);
-    BOOST_REQUIRE(bond != nullptr);
-    BOOST_TEST(bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY);
-    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::EITHERDOUBLE);
+/**
+ * A double bond marked as unknown in CXSMILES (ctu) should be imported as a
+ * crossed double bond
+ */
+BOOST_AUTO_TEST_CASE(test_paste_preserves_cxsmiles_crossed_double_bond)
+{
+    auto mol = rdkit_extensions::to_rdkit(
+        "CC=CC |ctu:1|", rdkit_extensions::Format::EXTENDED_SMILES);
+    check_crossed_double_bond_after_import(*mol);
 }
 
 BOOST_AUTO_TEST_CASE(test_smiles_specified_stereo_not_clobbered)

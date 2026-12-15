@@ -2884,6 +2884,35 @@ BOOST_AUTO_TEST_CASE(test_getSelectedMolForExport)
     BOOST_TEST(!mol->getBondWithIdx(0)->hasProp("SKETCHER_TAG"));
 }
 
+BOOST_AUTO_TEST_CASE(test_copy_double_bond_without_wavy_neighbor)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    import_mol_text(&model, "CC=CC");
+    auto mol = model.getMol();
+    model.mutateBonds({mol->getBondBetweenAtoms(0, 1)},
+                      BondTool::SINGLE_EITHER);
+    auto double_bond = mol->getBondBetweenAtoms(1, 2);
+    BOOST_REQUIRE_EQUAL(double_bond->getStereo(), RDKit::Bond::STEREOANY);
+
+    // Copy just the double bond and prepare it as we would on paste.
+    model.select({}, {double_bond}, {}, {}, {}, SelectMode::SELECT);
+    auto copy = model.getSelectedMolForExport();
+    BOOST_REQUIRE_EQUAL(copy->getNumBonds(), 1);
+    prepare_mol(*copy);
+    BOOST_TEST(copy->getBondWithIdx(0)->getBondDir() !=
+               RDKit::Bond::EITHERDOUBLE);
+
+    // An explicitly crossed bond must stay crossed.
+    model.mutateBonds({double_bond}, BondTool::DOUBLE_EITHER);
+    model.select({}, {mol->getBondBetweenAtoms(1, 2)}, {}, {}, {},
+                 SelectMode::SELECT);
+    copy = model.getSelectedMolForExport();
+    prepare_mol(*copy);
+    BOOST_TEST(copy->getBondWithIdx(0)->getBondDir() ==
+               RDKit::Bond::EITHERDOUBLE);
+}
+
 BOOST_AUTO_TEST_CASE(test_getReactionForExport)
 {
     QUndoStack undo_stack;
