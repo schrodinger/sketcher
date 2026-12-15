@@ -17,6 +17,7 @@
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
+#include "schrodinger/rdkit_extensions/rgroup.h"
 
 namespace schrodinger::rdkit_extensions
 {
@@ -140,6 +141,40 @@ get_attachment_point_element_for_monomer(const RDKit::Atom* monomer,
         }
     }
     return found_element;
+}
+
+void replace_leaving_groups_with_attachment_point_dummies(RDKit::RWMol& mol)
+{
+    // Adding atoms invalidates atom iterators, so only visit atoms from the
+    // input molecule by index.
+    const auto input_atom_count = mol.getNumAtoms();
+    for (auto atom_idx = 0u; atom_idx < input_atom_count; ++atom_idx) {
+        auto* atom = mol.getAtomWithIdx(atom_idx);
+        const auto attachment_point_num = get_attachment_point_num(*atom);
+        if (!attachment_point_num) {
+            continue;
+        }
+
+        auto dummy = make_new_r_group(*attachment_point_num);
+        // Atom-map numbers mark leaving atoms in database monomer SMILES,
+        // including heavy atoms such as the C-terminal oxygen of a peptide.
+        // Replace the leaving atom so the dummy bonds directly to the core.
+        if (atom->getAtomMapNum() > 0 || atom->getAtomicNum() <= 1) {
+            mol.replaceAtom(atom_idx, dummy.get());
+            continue;
+        }
+
+        // Map numbers were handled above and isotope numbers only count on
+        // dummy atoms, so only a CXSMILES label can mark a heavy core atom.
+        atom->clearProp(RDKit::common_properties::atomLabel);
+        if (atom->getNumExplicitHs() > 0) {
+            atom->setNumExplicitHs(atom->getNumExplicitHs() - 1);
+        }
+        const auto dummy_idx = mol.addAtom(dummy.get());
+        mol.addBond(atom_idx, dummy_idx, RDKit::Bond::SINGLE);
+    }
+
+    mol.updatePropertyCache(false);
 }
 
 } // namespace schrodinger::rdkit_extensions

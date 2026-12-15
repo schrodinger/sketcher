@@ -197,19 +197,6 @@ void validateAttachmentPointWithDB(
         return;
     }
 
-    bool is_smiles = false;
-    if (monomer->getPropIfPresent(SMILES_MONOMER, is_smiles) && is_smiles) {
-        if (!monomerSmilesHasAttachmentPoint(atom_label, attachment_point)) {
-            fmt::format_to(
-                std::back_inserter(errors),
-                "'{}' attachment point in residue='{}' within "
-                "polymer='{}' is not supported by the monomer database \n",
-                attachment_point, get_residue_number(monomer),
-                get_polymer_id(monomer));
-        }
-        return;
-    }
-
     // Validate individual monomers. The below procedure tries to account for
     // monomer lists
     auto chain_type = getChainType(*monomer);
@@ -258,6 +245,9 @@ void validateAtomAttachmentPoints(
     const schrodinger::rdkit_extensions::MonomerDatabase* monomer_db)
 {
     auto& mol = monomer->getOwningMol();
+    bool smiles_flag = false;
+    const bool is_smiles =
+        monomer->getPropIfPresent(SMILES_MONOMER, smiles_flag) && smiles_flag;
     for (auto bond : mol.atomBonds(monomer)) {
         if (auto attach_pt = getAttachmentPoint(bond, monomer); attach_pt) {
             if (getAttachmentPointUseCount(monomer, *attach_pt) > 1) {
@@ -268,7 +258,26 @@ void validateAtomAttachmentPoints(
                                get_polymer_id(monomer));
             }
 
-            if (monomer_db) {
+            if (is_smiles) {
+                std::string atom_label;
+                if (!monomer->getPropIfPresent(ATOM_LABEL, atom_label)) {
+                    fmt::format_to(
+                        std::back_inserter(errors),
+                        "'{}' attachment point in residue='{}' within "
+                        "polymer='{}' is not supported due to an invalid "
+                        "monomer id.\n",
+                        *attach_pt, get_residue_number(monomer),
+                        get_polymer_id(monomer));
+                } else if (!monomerSmilesHasAttachmentPoint(atom_label,
+                                                            *attach_pt)) {
+                    fmt::format_to(
+                        std::back_inserter(errors),
+                        "'{}' attachment point in residue='{}' within "
+                        "polymer='{}' does not exist in the inline SMILES\n",
+                        *attach_pt, get_residue_number(monomer),
+                        get_polymer_id(monomer));
+                }
+            } else if (monomer_db) {
                 validateAttachmentPointWithDB(monomer, *attach_pt, errors,
                                               *monomer_db);
             }
@@ -557,6 +566,31 @@ void mutateMonomer(RDKit::ROMol& monomer_mol, const unsigned int monomer_idx,
             fmt::format("Atom {} does not have residue info", atom->getIdx()));
     }
     res_info->setResidueName(helm_symbol_str);
+}
+
+void replaceSmilesMonomersWithDatabaseMonomers(RDKit::ROMol& monomer_mol)
+{
+    const auto& db = MonomerDatabase::instance();
+    for (auto* atom : monomer_mol.atoms()) {
+        bool is_smiles = false;
+        if (!atom->getPropIfPresent(SMILES_MONOMER, is_smiles) || !is_smiles) {
+            continue;
+        }
+        ChainType chain_type;
+        try {
+            chain_type = getChainType(*atom);
+        } catch (const std::out_of_range&) {
+            // Unknown polymer types such as BLOB do not have a monomer DB
+            // namespace, so keep their inline structures unchanged.
+            continue;
+        }
+        const auto smiles = atom->getProp<std::string>(ATOM_LABEL);
+        if (const auto db_monomer =
+                db.findMonomerBySmiles(smiles, chain_type)) {
+            mutateMonomer(monomer_mol, atom->getIdx(), db_monomer->symbol,
+                          /*is_smiles=*/false);
+        }
+    }
 }
 
 size_t addMonomer(RDKit::RWMol& monomer_mol, std::string_view name,

@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  choosePopup,
   clickItem,
   clickPopupTool,
   clickWidget as clickE2eWidget,
@@ -16,7 +15,12 @@ import {
   screenshotRegion,
   waitAtoms,
 } from './e2e_helpers.js';
-import { expectDrawingAttachments, loadDatabase, openMonomerSketcher } from './monomer_helpers.js';
+import {
+  chooseFromMonomerDatabase,
+  expectDrawingAttachments,
+  loadDatabase,
+  openMonomerSketcher,
+} from './monomer_helpers.js';
 import { Sketcher } from './sketcher/wrappers/sketcher.js';
 import {
   clickWidget,
@@ -197,10 +201,11 @@ test.describe('SKETCH-2911 long monomer labels', () => {
       }
       const middle = { x: (before[1].x + before[4].x) / 2, y: before[1].y };
 
-      await test.step('Long-press a monomer button and choose a long symbol', async () => {
-        await clickWidget(page, 'ser_btn');
-        await clickPopupTool(page, `analog_${LONG_SYMBOL}_btn`);
-        await expect.poll(async () => (await widgetState(page, 'ser_btn')).text).toBe(LONG_SYMBOL);
+      await test.step('Choose a long symbol from the Monomer Database', async () => {
+        await chooseFromMonomerDatabase(page, LONG_SYMBOL);
+        await expect
+          .poll(async () => (await widgetState(page, 'monomer_db_last_used_btn')).text)
+          .toBe(LONG_SYMBOL);
       });
 
       await test.step(`${gesture} in the gap adds ${gesture === 'click' ? 'one monomer' : 'two connected monomers'}`, async () => {
@@ -244,7 +249,7 @@ for (const symbol of ['LongAla', 'A']) {
     await openMonomerSketcher(page);
     if (symbol === 'LongAla') {
       await loadDatabase(page, 'long_symbol.json');
-      await choosePopup(page, 'ala_btn', symbol);
+      await chooseFromMonomerDatabase(page, symbol);
     }
     await place(page);
     expect((await waitAtoms(page, 1))[0].label).toBe(symbol);

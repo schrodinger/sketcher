@@ -1,0 +1,42 @@
+[
+    {
+        "symbol": "palAla",
+        "polymer_type": "PEPTIDE",
+        "natural_analog": "A",
+        "smiles": "CC(C)(C)[C@H](N[H:1])C(=O)[OH:2]",
+        "name": "Palette alanine analog",
+        "monomer_type": "Backbone",
+        "author": "Test",
+        "pdbcode": ""
+    },
+    {
+        "symbol": "palAde",
+        "polymer_type": "RNA",
+        "natural_analog": "A",
+        "smiles": "CNc1ncnc2c1ncn2[H:1]",
+        "name": "Palette adenine analog",
+        "monomer_type": "Branch",
+        "author": "Test",
+        "pdbcode": ""
+    },
+    {
+        "symbol": "palSugar",
+        "polymer_type": "RNA",
+        "natural_analog": "R",
+        "smiles": "CO[C@@H]1[C@H](O[H:2])[C@@H](CO[H:1])O[C@@H]1[OH:3]",
+        "name": "Palette ribose analog",
+        "monomer_type": "Backbone",
+        "author": "Test",
+        "pdbcode": ""
+    },
+    {
+        "symbol": "meG",
+        "polymer_type": "PEPTIDE",
+        "natural_analog": "G",
+        "smiles": "CN(C)CC(=O)[OH:2]",
+        "name": "Custom sarcosine",
+        "monomer_type": "Backbone",
+        "author": "Test",
+        "pdbcode": ""
+    }
+]

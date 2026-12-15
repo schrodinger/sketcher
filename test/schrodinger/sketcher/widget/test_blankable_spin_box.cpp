@@ -2,6 +2,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
+#include <tuple>
+#include <vector>
 
 #include <QProxyStyle>
 #include <QStyleFactory>
@@ -121,6 +123,57 @@ static void check_clear_button(QStyle& style)
         QTest::mouseClick(spin_box.m_clear_btn, Qt::LeftButton);
         BOOST_CHECK(!spin_box.optionalValue().has_value());
         BOOST_CHECK(!spin_box.m_clear_btn->isVisible());
+    }
+}
+
+/**
+ * Make sure that minimum returns the minimum passed to setRange or setMinimum,
+ * not the blank sentinel value
+ */
+BOOST_AUTO_TEST_CASE(test_minimum)
+{
+    BlankableSpinBox spin_box;
+    spin_box.setRange(-10, 10);
+    BOOST_TEST(spin_box.minimum() == -10);
+    BOOST_TEST(spin_box.maximum() == 10);
+    // the QSpinBox minimum is used as the blank value
+    BOOST_TEST(static_cast<QSpinBox&>(spin_box).minimum() == -11);
+
+    spin_box.setMinimum(3);
+    BOOST_TEST(spin_box.minimum() == 3);
+    spin_box.setOptionalValue(3);
+    BOOST_CHECK(spin_box.optionalValue() == 3);
+    spin_box.setOptionalValue(std::nullopt);
+    BOOST_CHECK(!spin_box.optionalValue().has_value());
+}
+
+/**
+ * Make sure that a single step from a blank spin box goes to zero, or to the
+ * closest value to zero if zero is out of range
+ */
+BOOST_AUTO_TEST_CASE(test_step_from_blank)
+{
+    // {minimum, maximum, expected value after stepping}
+    std::vector<std::tuple<int, int, int>> test_cases = {
+        {-10, 10, 0},
+        {3, 10, 3},
+        {-10, -3, -3},
+    };
+    for (auto [minimum, maximum, expected] : test_cases) {
+        BOOST_TEST_CONTEXT("range=[" << minimum << ", " << maximum << "]")
+        {
+            for (auto step_up : {true, false}) {
+                BlankableSpinBox spin_box;
+                spin_box.setRange(minimum, maximum);
+                spin_box.setOptionalValue(std::nullopt);
+                if (step_up) {
+                    spin_box.stepUp();
+                } else {
+                    spin_box.stepDown();
+                }
+                BOOST_CHECK(spin_box.optionalValue() == expected);
+            }
+        }
     }
 }
 

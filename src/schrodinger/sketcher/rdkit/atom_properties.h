@@ -172,13 +172,28 @@ create_atom_with_properties(
 SKETCHER_API QString get_label_from_atom_query(AtomQuery query);
 
 /**
- * @return the atomic symbol for the given Element enum
+ * @return the atomic symbol for the given Element enum (e.g. "Cl" for
+ * Element::CL)
+ */
+SKETCHER_API std::string element_to_symbol(const Element element);
+
+/**
+ * @return a string that contains the atomic symbols for all of the given
+ * elements, in order, separated by separator (e.g. "C,N,O")
+ */
+SKETCHER_API std::string
+join_element_symbols(const std::vector<Element>& elements,
+                     const std::string& separator = ",");
+
+/**
+ * @return the atomic symbol for the given Element enum as a QString. See
+ * element_to_symbol for a std::string version.
  */
 SKETCHER_API QString get_atomic_symbol_from_element(Element element);
 
 /**
  * @return a qstring that contains a list of all atomic symbols in the input,
- * separated by separator
+ * separated by separator. See join_element_symbols for a std::string version.
  */
 SKETCHER_API QString join_all_atomic_symbols(std::vector<Element> elements,
                                              QString separator = ",");

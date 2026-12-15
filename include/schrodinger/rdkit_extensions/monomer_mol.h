@@ -120,6 +120,19 @@ mutateMonomer(RDKit::ROMol& monomer_mol, const unsigned int monomer_idx,
               const std::string_view helm_symbol,
               const std::optional<bool> is_smiles = std::nullopt);
 
+/**
+ * Replace each inline SMILES monomer in the given molecule with the equivalent
+ * monomer from the monomer database, if there is one. See
+ * MonomerDatabase::findMonomerBySmiles for how equivalence is determined.
+ * SMILES monomers without an equivalent database monomer, and SMILES monomers
+ * in polymers without a monomer database namespace (e.g. BLOB), are left
+ * unchanged, as are all other atoms.
+ *
+ * @param monomer_mol The molecule to modify in place
+ */
+RDKIT_EXTENSIONS_API void
+replaceSmilesMonomersWithDatabaseMonomers(RDKit::ROMol& monomer_mol);
+
 /*
  * Add a connection between two monomers in the molecule. The connection has
  * directionality that starts at monomer1 and ends at monomer2.
@@ -169,7 +182,9 @@ attachmentPointIsUsed(const RDKit::Atom& monomer,
 /*
  * Checks monomer connections to make sure the following is true:
  *      * attachment points are not used multiple times
- *      * used attachment points are supported by the monomer database
+ *      * inline SMILES contains its used attachment points
+ *      * symbolic monomers have their used attachment points in the monomer
+ *        database, if provided
  *
  * @param monomer: the monomer to look at
  * @param monomer_db: the monomer database to get monomer information from
@@ -181,7 +196,9 @@ validateAttachmentPoints(const RDKit::Atom& monomer,
 /*
  * Checks all connections to make sure the following is true:
  *      * attachment points are not used multiple times
- *      * used attachment points are supported by the monomer database
+ *      * inline SMILES contains its used attachment points
+ *      * symbolic monomers have their used attachment points in the monomer
+ *        database, if provided
  *
  * @param mol: the monomeristic mol to look at
  * @param monomer_db: the monomer database to get monomer information from

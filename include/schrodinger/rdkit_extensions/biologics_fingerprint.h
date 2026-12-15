@@ -43,16 +43,19 @@ process_kmers(const RDKit::ROMol& mol, unsigned int k,
  * @brief Configuration for biologics fingerprint generation.
  */
 struct BiologicsFingerprintConfig {
-    size_t fp_size = 8192;       ///< Bit vector size
-    unsigned int num_hashes = 3; ///< Hash functions per feature
-    unsigned int max_k = 4;      ///< Maximum k-mer length
+    size_t fp_size = 8192;           ///< Bit vector size
+    unsigned int num_hashes = 3;     ///< Hash functions per feature
+    unsigned int max_k = 4;          ///< Maximum k-mer length
+    unsigned int length_limit = 256; ///< Requested length threshold limit
 
     constexpr BiologicsFingerprintConfig() = default;
     constexpr BiologicsFingerprintConfig(size_t size, unsigned int hashes,
-                                         unsigned int max_k) :
+                                         unsigned int max_k,
+                                         unsigned int lengths = 256) :
         fp_size(size),
         num_hashes(hashes),
-        max_k(max_k)
+        max_k(max_k),
+        length_limit(lengths)
     {
     }
 };
@@ -62,30 +65,43 @@ struct BiologicsFingerprintConfig {
  *
  * Creates a bit-vector fingerprint based on:
  * - Monomer composition (individual residues)
+ * - Directed k-mer paths and cycles
+ * - Total monomer count and largest backbone component size for each of
+ *   PEPTIDE, RNA, CHEM, and all remaining polymer types combined
  *
- * NOTE: Fingerprints are count-less. Sequences differing only in repeat
- * count can have identical fingerprints when length exceeds max_k.
- * Example: "A×4" and "A×10" produce identical fingerprints when max_k=4.
+ * Each count sets a prefix of its reserved lane, clipped to the effective
+ * length limit. The ordinary bit-subset test therefore checks lower bounds
+ * for both counts. Backbone components include only R2-R1 bonds between
+ * monomers of the same polymer type, including bonds across chain IDs.
+ * Component size is a conservative bound for branched sequences.
+ *
+ * The default 8192-bit vector has 6144 Bloom bits and 2048 length bits.
+ * The length region uses at most one quarter of the vector. Set length_limit
+ * to zero for the full-width Bloom layout.
+ * Query and target fingerprints must be generated with the same configuration.
+ * Regenerate stored fingerprints when enabling or changing the length region.
  *
  * @param mol Biologics molecule with monomer annotations
  * @param config Biologics fingerprint configuration
  * @return Explicit bit vector fingerprint
- * @throws std::invalid_argument if molecule is not monomeric
+ * @throws std::invalid_argument if molecule is not monomeric or fp_size is
+ * zero or exceeds UINT_MAX
  */
 [[nodiscard]] RDKIT_EXTENSIONS_API std::unique_ptr<ExplicitBitVect>
 generate_biologics_fingerprint(const RDKit::ROMol& mol,
                                const BiologicsFingerprintConfig& config = {});
 
 /**
- * @brief Checks if query structure is a substructure of target.
+ * @brief Screens a HELM query against a target using fingerprint bit inclusion.
  *
  * Converts HELM strings to molecules, generates fingerprints, and checks
  * if all bits set in the query fingerprint are also set in the target.
+ * A passing screen still requires an exact match check.
  *
  * @param query_helm Query structure in HELM notation
  * @param target_helm Target structure in HELM notation
  * @param config Biologics fingerprint configuration
- * @return True if query is a substructure of target
+ * @return True if the query passes the fingerprint screen
  * @throws std::invalid_argument if HELM parsing fails or molecules are not
  * monomeric
  */

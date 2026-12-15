@@ -54,7 +54,9 @@ class SKETCHER_API CustomMonomerDialog : public ResizableModalDialog
      * affects the dialog title.
      * @param existing_monomer Whether we are defining a new custom monomer or
      * editing an existing monomer. This only affects the dialog title.
-     * @param parent The Qt parent of this dialog
+     * @param parent The Qt parent of this dialog. If the parent is or is
+     * contained in a SketcherWidget, then the closest such SketcherWidget will
+     * be covered by a haze while this dialog is visible.
      */
     CustomMonomerDialog(const rdkit_extensions::ChainType chain_type,
                         const bool existing_monomer, QWidget* parent = nullptr);

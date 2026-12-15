@@ -13,6 +13,7 @@
 #include "schrodinger/rdkit_extensions/constants.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
+#include "schrodinger/sketcher/rdkit/monomer_analog.h"
 
 using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::MonomerInfo;
@@ -54,6 +55,11 @@ static constexpr std::array<MonomerDbPolymerType, 3> ALL_POLYMER_TYPE_FLAGS{
 static char to_lower(char c)
 {
     return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+static char to_upper(char c)
+{
+    return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
 }
 
 static bool chars_equal_case_insensitive(char a, char b)
@@ -278,6 +284,15 @@ void MonomerDatabaseFilter::setNaturalAnalog(NaturalAnalogFilter analog,
     if (!isNaturalAnalogApplicable()) {
         return;
     }
+    if (analog == NaturalAnalogFilter::SPECIFIC) {
+        const auto choices = getNaturalAnalogChoices();
+        const bool is_choice =
+            std::ranges::find(choices, specific) != choices.end();
+        assert(is_choice);
+        if (!is_choice) {
+            return;
+        }
+    }
     m_natural_analog = analog;
     m_specific_natural_analog =
         analog == NaturalAnalogFilter::SPECIFIC ? std::move(specific) : "";
@@ -387,43 +402,59 @@ bool MonomerDatabaseFilter::isFiltering() const
     return getNumFiltersApplied() > 0;
 }
 
-std::string MonomerDatabaseFilter::getDescription() const
+std::string
+MonomerDatabaseFilter::getDescription(bool include_polymer_types) const
 {
     auto monomer_type = getMonomerType();
     auto analog = getNaturalAnalog();
-    auto described_types = m_polymer_types;
-    if (monomer_type != MonomerTypeFilter::ANY ||
-        analog == NaturalAnalogFilter::ANY ||
-        analog == NaturalAnalogFilter::SPECIFIC) {
-        // these settings exclude all CHEM monomers, so don't mention them
-        described_types =
-            described_types & (MonomerDbPolymerType::PEPTIDE |
-                               MonomerDbPolymerType::NUCLEIC_ACID);
+    std::string description;
+    if (include_polymer_types) {
+        auto described_types = m_polymer_types;
+        if (monomer_type != MonomerTypeFilter::ANY ||
+            analog == NaturalAnalogFilter::ANY ||
+            analog == NaturalAnalogFilter::SPECIFIC) {
+            // these settings exclude all CHEM monomers, so don't mention them
+            described_types =
+                described_types & (MonomerDbPolymerType::PEPTIDE |
+                                   MonomerDbPolymerType::NUCLEIC_ACID);
+        }
+        description = get_polymer_types_description(described_types);
     }
-    auto description = get_polymer_types_description(described_types);
+    // append the given text, preceded by the separator unless the text starts
+    // the description
+    auto append = [&description](std::string_view separator,
+                                 const std::string& text) {
+        if (!description.empty()) {
+            description += separator;
+        }
+        description += text;
+    };
     if (monomer_type != MonomerTypeFilter::ANY) {
         auto monomer_type_text = get_monomer_type_text(monomer_type);
         std::ranges::transform(monomer_type_text, monomer_type_text.begin(),
                                to_lower);
-        description += ", " + monomer_type_text;
+        append(", ", monomer_type_text);
     }
     switch (analog) {
         case NaturalAnalogFilter::ANY_OR_NONE:
-            description += " monomers";
+            append(" ", "monomers");
             break;
         case NaturalAnalogFilter::ANY:
-            description += " monomers with any natural analog";
+            append(" ", "monomers with any natural analog");
             break;
         case NaturalAnalogFilter::NONE:
-            description += " monomers with no natural analog";
+            append(" ", "monomers with no natural analog");
             break;
         case NaturalAnalogFilter::SPECIFIC:
-            description +=
-                ", " +
-                get_specific_analog_description(getNaturalAnalogPolymerType(),
-                                                m_specific_natural_analog) +
-                " analogs";
+            append(", ", get_specific_analog_description(
+                             getNaturalAnalogPolymerType(),
+                             m_specific_natural_analog) +
+                             " analogs");
             break;
+    }
+    // the description always starts with a capital letter
+    if (!description.empty()) {
+        description[0] = to_upper(description[0]);
     }
     return description;
 }
@@ -457,6 +488,33 @@ bool MonomerDatabaseFilter::matches(const MonomerInfo& info) const
                    *info.natural_analog == m_specific_natural_analog;
     }
     return false;
+}
+
+MonomerDatabaseFilter
+make_natural_analog_filter(MonomerDbPolymerType polymer_type,
+                           NaturalAnalogFilter analog,
+                           const std::string& specific)
+{
+    MonomerDatabaseFilter filter(polymer_type);
+    filter.setNaturalAnalog(analog, specific);
+    return filter;
+}
+
+SymbolsByNaturalAnalog
+get_symbols_by_natural_analog(const std::vector<MonomerInfo>& monomers)
+{
+    // This mirrors MonomerDatabaseFilter::matches() for a SPECIFIC natural
+    // analog filter on a single polymer type
+    SymbolsByNaturalAnalog symbols;
+    for (const auto& info : monomers) {
+        auto polymer_type = get_monomer_db_polymer_type(info);
+        if (polymer_type != MonomerDbPolymerType::NONE &&
+            !has_no_natural_analog(info, polymer_type)) {
+            symbols[{polymer_type, *info.natural_analog}].insert(
+                info.symbol.value_or(""));
+        }
+    }
+    return symbols;
 }
 
 /**
@@ -531,21 +589,57 @@ std::string get_natural_analog_display_text(const MonomerInfo& info)
     return *info.natural_analog;
 }
 
+/**
+ * The (symbol, polymer type) of a monomer, used to determine whether a custom
+ * monomer shadows a core monomer
+ */
+using ShadowingKey = std::pair<std::string, std::string>;
+
+static ShadowingKey get_shadowing_key(const MonomerInfo& info)
+{
+    return {info.symbol.value_or(""), info.polymer_type.value_or("")};
+}
+
+bool is_native_monomer(const MonomerInfo& info)
+{
+    auto polymer_type = get_monomer_db_polymer_type(info);
+    if (polymer_type != MonomerDbPolymerType::PEPTIDE &&
+        polymer_type != MonomerDbPolymerType::NUCLEIC_ACID) {
+        return false;
+    }
+    if (has_no_natural_analog(info, polymer_type)) {
+        return false;
+    }
+    // DNA monomers use ChainType::RNA
+    auto chain_type = polymer_type == MonomerDbPolymerType::PEPTIDE
+                          ? ChainType::PEPTIDE
+                          : ChainType::RNA;
+    return *info.natural_analog ==
+           get_natural_analog_for_button(info.symbol.value_or(""), chain_type);
+}
+
 std::vector<MonomerInfo> get_monomer_database_table_monomers(
     std::vector<MonomerInfo> custom_monomers,
     const std::vector<MonomerInfo>& core_monomers)
 {
-    // (symbol, polymer type) for each custom monomer
-    std::set<std::pair<std::string, std::string>> custom_ids;
-    for (const auto& info : custom_monomers) {
-        custom_ids.emplace(info.symbol.value_or(""),
-                           info.polymer_type.value_or(""));
-    }
-    auto table_monomers = std::move(custom_monomers);
+    std::set<ShadowingKey> native_core_keys;
     for (const auto& info : core_monomers) {
-        if (has_no_natural_analog(info) &&
-            !custom_ids.contains(
-                {info.symbol.value_or(""), info.polymer_type.value_or("")})) {
+        if (is_native_monomer(info)) {
+            native_core_keys.insert(get_shadowing_key(info));
+        }
+    }
+    std::vector<MonomerInfo> table_monomers;
+    std::set<ShadowingKey> custom_keys;
+    for (auto& info : custom_monomers) {
+        auto key = get_shadowing_key(info);
+        if (!native_core_keys.contains(key)) {
+            table_monomers.push_back(std::move(info));
+        }
+        custom_keys.insert(std::move(key));
+    }
+    for (const auto& info : core_monomers) {
+        if (!is_native_monomer(info) &&
+            !custom_keys.contains(get_shadowing_key(info))) {
             table_monomers.push_back(info);
         }
     }

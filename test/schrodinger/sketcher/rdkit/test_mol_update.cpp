@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <rdkit/GraphMol/Chirality.h>
 #include <rdkit/GraphMol/RWMol.h>
@@ -532,6 +533,36 @@ BOOST_AUTO_TEST_CASE(test_prepare_mol_moved_molblock_wedge_survives_pickle)
                first_input_chirality);
     BOOST_TEST(pasted_mol->getAtomWithIdx(3)->getChiralTag() ==
                second_input_chirality);
+}
+
+/**
+ * get_prepared_mol_from_smiles() keeps a monomer SMILES as-is, including its
+ * capping atoms and their atom-map numbers, and gives it 2D coordinates. It
+ * returns nullptr rather than throwing for SMILES it can't parse.
+ */
+BOOST_AUTO_TEST_CASE(test_get_prepared_mol_from_smiles)
+{
+    auto mol = get_prepared_mol_from_smiles(
+        "C[C@H](N[H:1])C(=O)[OH:2] |atomProp:1.pdbName. CA |");
+    BOOST_REQUIRE(mol != nullptr);
+    BOOST_TEST(mol->getNumAtoms() == 7);
+    std::vector<int> map_numbers;
+    for (const auto* atom : mol->atoms()) {
+        if (atom->getAtomMapNum() != 0) {
+            map_numbers.push_back(atom->getAtomMapNum());
+        }
+    }
+    BOOST_TEST(map_numbers == (std::vector<int>{1, 2}),
+               boost::test_tools::per_element());
+    BOOST_TEST(mol->getNumConformers() == 1);
+    BOOST_TEST(!mol->getConformer().is3D());
+
+    for (const auto* bad_smiles : {"C1CC", "not a SMILES", "C(C"}) {
+        BOOST_TEST_CONTEXT(bad_smiles)
+        {
+            BOOST_TEST(get_prepared_mol_from_smiles(bad_smiles) == nullptr);
+        }
+    }
 }
 
 } // namespace sketcher

@@ -8,6 +8,7 @@ import {
   expectDialog,
   getExportedHelm,
   getExportedSmiles,
+  loadStructure,
   openSketcher,
   pasteText,
   scene,
@@ -152,4 +153,37 @@ test('SKETCH-2861: registered monomer symbols longer than four characters surviv
   expect(smiles).toContain('@');
   expect(smiles).toContain('C(=O)O');
   expect(smiles).not.toContain('*');
+});
+
+test.describe('Inline SMILES that match a database monomer — SKETCH-2869', () => {
+  for (const [name, importHelm] of [
+    ['Paste in Text', pasteText],
+    ['sketcher_import_text', loadStructure],
+  ]) {
+    test(`${name} replaces only the inline SMILES that match a database monomer`, async ({
+      page,
+    }) => {
+      await openMonomerSketcher(page);
+      // the first monomer is alanine; the third isn't in the monomer database
+      await importHelm(
+        page,
+        'PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0',
+      );
+      expect((await waitAtoms(page, 3)).map((atom) => atom.label)).toEqual(['A', 'G', '***']);
+      expect(await getExportedHelm(page)).toBe('PEPTIDE1{A.G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0');
+    });
+  }
+
+  test('inline SMILES that match a custom database monomer use its symbol', async ({ page }) => {
+    await openMonomerSketcher(page);
+    const input = 'PEPTIDE1{[*NC(C)(C)C(=O)* |$_R1;;;;;;;_R2$|]}$$$$V2.0';
+    await pasteText(page, input);
+    expect((await waitAtoms(page, 1)).map((atom) => atom.label)).toEqual(['***']);
+    expect(await getExportedHelm(page)).toBe(input);
+    await clear(page);
+    await loadDatabase(page, 'mixed_monomers.json');
+    await pasteText(page, input);
+    expect((await waitAtoms(page, 1)).map((atom) => atom.label)).toEqual(['Aib']);
+    expect(await getExportedHelm(page)).toBe('PEPTIDE1{[Aib]}$$$$V2.0');
+  });
 });

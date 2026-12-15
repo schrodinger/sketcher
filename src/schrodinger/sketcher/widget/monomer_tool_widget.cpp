@@ -2,6 +2,7 @@
 
 #include <array>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -13,16 +14,18 @@
 
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
+#include "schrodinger/sketcher/model/monomer_database_filter.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
 #include "schrodinger/sketcher/rdkit/monomer_analog.h"
 #include "schrodinger/sketcher/sketcher_css_style.h"
 #include "schrodinger/sketcher/ui/ui_monomer_tool_widget.h"
-#include "schrodinger/sketcher/widget/amino_acid_symbol_popup.h"
 #include "schrodinger/sketcher/widget/custom_monomer_button.h"
 #include "schrodinger/sketcher/widget/custom_nucleotide_popup.h"
+#include "schrodinger/sketcher/widget/monomer_database_last_used_button.h"
+#include "schrodinger/sketcher/widget/monomer_database_popup.h"
 #include "schrodinger/sketcher/widget/tool_button_with_popup.h"
 #include "schrodinger/sketcher/widget/modular_tool_button.h"
-#include "schrodinger/sketcher/widget/nucleic_acid_symbol_popup.h"
+#include "schrodinger/sketcher/widget/monomer_symbol_popup.h"
 #include "schrodinger/sketcher/widget/nucleotide_popup.h"
 #include "schrodinger/sketcher/widget/widget_utils.h"
 
@@ -52,10 +55,6 @@ MonomerToolWidget::MonomerToolWidget(QWidget* parent) :
     }
     ui->unk_btn->setStyleSheet(UNKNOWN_MONOMER_STYLE);
     ui->na_n_btn->setStyleSheet(UNKNOWN_MONOMER_STYLE);
-    for (auto* button : {ui->aa_unclassified_btn, ui->na_unclassified_btn}) {
-        button->setUpdateAppearanceFromPopup(false);
-        button->setStyleSheet(CUSTOM_MONOMER_BUTTON_STYLE);
-    }
 
     using ButtonAminoAcidBimapType =
         boost::bimap<QAbstractButton*, AminoAcidTool>;
@@ -110,6 +109,10 @@ MonomerToolWidget::MonomerToolWidget(QWidget* parent) :
 
     connect(ui->custom_monomer_btn, &CustomMonomerButton::customMonomerAccepted,
             this, &MonomerToolWidget::onCustomMonomerDialogAccepted);
+    connect(ui->monomer_db_btn, &QToolButton::clicked, this,
+            &MonomerToolWidget::onMonomerDbButtonClicked);
+    connect(ui->monomer_db_last_used_btn, &QToolButton::clicked, this,
+            &MonomerToolWidget::onMonomerDbLastUsedButtonClicked);
 
     m_rna_popup = new NucleotidePopup(NucleicAcidTool::RNA_NUCLEOTIDE,
                                       ModelKey::RNA_NUCLEOBASE, "R", "U", this);
@@ -123,14 +126,18 @@ MonomerToolWidget::MonomerToolWidget(QWidget* parent) :
     m_custom_nt_popup = new CustomNucleotidePopup(this);
     ui->na_custom_nt_btn->setPopupWidget(m_custom_nt_popup);
 
+    buildMonomerSymbolPopups();
+    // Read the database directly rather than relying on any other database
+    // listener (such as SketcherModel or the Monomer Database popup) having
+    // run first
     m_database_connection =
         rdkit_extensions::MonomerDatabase::instance().subscribeToChanges(
             [this]() {
                 QMetaObject::invokeMethod(
-                    this, [this]() { updateMonomerButtons(); },
+                    this, [this]() { updateMonomerSymbolPopups(); },
                     Qt::AutoConnection);
             });
-    updateMonomerButtons();
+    updateMonomerSymbolPopups();
 
     ui->monomeric_connection_group->setId(
         ui->covalent_or_disulfide_btn,
@@ -141,162 +148,96 @@ MonomerToolWidget::MonomerToolWidget(QWidget* parent) :
 
 MonomerToolWidget::~MonomerToolWidget() = default;
 
-void MonomerToolWidget::updateMonomerButtons()
+void MonomerToolWidget::buildMonomerSymbolPopups()
 {
-    auto clear_popups = [](auto& popups) {
-        for (auto& [button, popup] : popups) {
-            auto* modular_btn = qobject_cast<ModularToolButton*>(button);
-            modular_btn->setEnumItem(0);
-            modular_btn->clearPopupWidget();
-        }
-        popups.clear();
-    };
-    clear_popups(m_amino_acid_symbol_popups);
-    clear_popups(m_nucleic_acid_symbol_popups);
-    for (auto* button : {ui->aa_unclassified_btn, ui->na_unclassified_btn}) {
-        button->setEnumItem(-1);
-        button->hide();
-    }
+    // The unknown monomer buttons have no popups, since their monomers are in
+    // the Monomer Database popup's table
+    ui->unk_btn->setToolTip(QString::fromStdString(
+        AMINO_ACID_TOOL_TO_FULL_NAME.at(AminoAcidTool::UNK)));
+    ui->na_n_btn->setToolTip("Unknown");
 
-    auto& db = rdkit_extensions::MonomerDatabase::instance();
-    const auto chem_monomers =
-        db.getMonomersByPolymerType(rdkit_extensions::ChainType::CHEM);
-    auto add_chem_monomers = [&](auto& analogs) {
-        analogs.insert(analogs.end(), chem_monomers.begin(),
-                       chem_monomers.end());
-    };
-
-    // Set up amino acid analog popups from the monomer database
-    auto analogs_by_aa =
-        rdkit_extensions::MonomerDatabase::instance()
-            .getMonomersByNaturalAnalog(rdkit_extensions::ChainType::PEPTIDE);
-    add_chem_monomers(analogs_by_aa["X"]);
-
-    // The Unclassified button isn't a standard monomer button, so it isn't in
-    // the bimap and has no AminoAcidTool
-    std::vector<std::pair<QAbstractButton*, std::optional<AminoAcidTool>>>
-        aa_buttons;
-    for (const auto& [button, aa_tool] : m_button_amino_acid_bimap.left) {
-        aa_buttons.emplace_back(button, aa_tool);
-    }
-    aa_buttons.emplace_back(ui->aa_unclassified_btn, std::nullopt);
-    for (const auto& [button, aa_tool] : aa_buttons) {
-        const bool unclassified = !aa_tool.has_value();
-        auto symbol =
-            unclassified ? "X" : AMINO_ACID_TOOL_TO_RES_NAME.at(*aa_tool);
-        auto name = unclassified ? "Unclassified"
-                                 : AMINO_ACID_TOOL_TO_FULL_NAME.at(*aa_tool);
-        if (aa_tool == AminoAcidTool::UNK) {
-            // the UNK button doesn't get a popup and isn't a ModularToolButton
-            button->setToolTip(QString::fromStdString(name));
-            continue;
-        }
+    // Each popup lists core monomers only, so its monomers are fixed. Loading a
+    // custom database can change an analog's tooltip, though, if a custom
+    // monomer has the same symbol as the core analog (causing it to override
+    // the core monomer) but a different name. See updateMonomerSymbolPopups.
+    const auto& db = rdkit_extensions::MonomerDatabase::instance();
+    auto add_popup = [this](QAbstractButton* button, MonomerSymbolPopup* popup,
+                            auto& popups) {
         auto* modular_btn = qobject_cast<ModularToolButton*>(button);
         Q_ASSERT_X(modular_btn, "MonomerToolWidget",
                    "Expected ModularToolButton");
-        // Hide the wedge by default for every AA button; only enable hover
-        // reveal on buttons that actually get an analog popup attached.
-        modular_btn->showPopupIndicator(false);
-
-        auto it = analogs_by_aa.find(symbol);
-        if (it == analogs_by_aa.end() || it->second.empty()) {
-            button->setToolTip(QString::fromStdString(name));
-            continue;
-        }
-        auto* popup = new AminoAcidSymbolPopup(unclassified ? "" : symbol, name,
-                                               it->second, this);
         modular_btn->setPopupWidget(popup);
-        modular_btn->setEnumItem(unclassified ? -1 : 0);
-        if (unclassified) {
-            button->show();
-        }
+        modular_btn->setEnumItem(0);
+        // updateCheckedButton() shows the indicator on the checked button
+        modular_btn->showPopupIndicator(false);
         modular_btn->showPopupIndicatorOnHover(true);
-        m_amino_acid_symbol_popups[button] = popup;
-        if (auto* model = getModel()) {
-            popup->setModel(model);
-        }
-    }
-
-    // Set up nucleic acid analog popups from the monomer database. Buttons
-    // without any analogs get the standard-base name as a plain tooltip and
-    // no popup is attached.
-    static const std::unordered_map<std::string, std::string>
-        STANDARD_NA_NAMES = {
-            {"A", "Adenine"}, {"C", "Cytosine"},     {"G", "Guanine"},
-            {"U", "Uracil"},  {"T", "Thymine"},      {"N", "Unknown"},
-            {"R", "Ribose"},  {"dR", "Deoxyribose"}, {"P", "Phosphate"},
-        };
-
-    // na_tool is std::nullopt for the Unclassified button
-    auto na_tool_to_std_name = [](std::optional<NucleicAcidTool> na_tool)
-        -> std::optional<std::pair<std::string, std::string>> {
-        if (!na_tool.has_value()) {
-            return {{"N", "Unclassified"}};
-        }
-        auto res_it = NUCLEIC_ACID_TOOL_TO_RES_NAME.find(*na_tool);
-        if (res_it == NUCLEIC_ACID_TOOL_TO_RES_NAME.end()) {
-            return std::nullopt;
-        }
-        auto name_it = STANDARD_NA_NAMES.find(res_it->second);
-        if (name_it == STANDARD_NA_NAMES.end()) {
-            return std::nullopt;
-        }
-        return *name_it;
+        connect(popup, &MonomerSymbolPopup::monomerDatabaseRequested, this,
+                &MonomerToolWidget::onMonomerDatabaseRequested);
+        popups[button] = popup;
     };
 
-    auto analogs_by_na = get_merged_na_analogs();
-    add_chem_monomers(analogs_by_na["N"]);
+    const auto analogs_by_aa =
+        db.getCoreMonomersByNaturalAnalog(rdkit_extensions::ChainType::PEPTIDE);
+    for (const auto& [button, aa_tool] : m_button_amino_acid_bimap.left) {
+        if (aa_tool == AminoAcidTool::UNK) {
+            continue;
+        }
+        const auto& symbol = AMINO_ACID_TOOL_TO_RES_NAME.at(aa_tool);
+        add_popup(button,
+                  new MonomerSymbolPopup(
+                      MonomerToolType::AMINO_ACID, symbol,
+                      get_analogs_for_button(
+                          symbol, rdkit_extensions::ChainType::PEPTIDE,
+                          analogs_by_aa),
+                      this),
+                  m_amino_acid_symbol_popups);
+    }
 
-    // The Unclassified button isn't a standard monomer button, so it isn't in
-    // the bimap and has no NucleicAcidTool
-    std::vector<std::pair<QAbstractButton*, std::optional<NucleicAcidTool>>>
-        na_buttons;
+    const auto analogs_by_na =
+        db.getCoreMonomersByNaturalAnalog(rdkit_extensions::ChainType::RNA);
     for (const auto& [button, na_tool] : m_button_nucleic_acid_bimap.left) {
-        na_buttons.emplace_back(button, na_tool);
-    }
-    na_buttons.emplace_back(ui->na_unclassified_btn, std::nullopt);
-    for (const auto& [button, na_tool] : na_buttons) {
-        auto std_name = na_tool_to_std_name(na_tool);
-        if (!std_name) {
-            continue; // sugar/phosphate/full-nucleotide buttons
-        }
-        const auto& [symbol, name] = *std_name;
-        if (na_tool == NucleicAcidTool::N) {
-            // the N button doesn't get a popup and isn't a ModularToolButton
-            button->setToolTip(QString::fromStdString(name));
+        auto res_it = NUCLEIC_ACID_TOOL_TO_RES_NAME.find(na_tool);
+        if (na_tool == NucleicAcidTool::N ||
+            res_it == NUCLEIC_ACID_TOOL_TO_RES_NAME.end()) {
+            // the N button and the full-nucleotide buttons
             continue;
         }
-
-        auto* modular_btn = qobject_cast<ModularToolButton*>(button);
-        // Hide the wedge by default for every per-base NA button; only
-        // enable hover reveal on buttons that actually get an analog popup
-        // attached.
-        modular_btn->showPopupIndicator(false);
-
-        const bool unclassified = !na_tool.has_value();
-        auto analogs = unclassified
-                           ? analogs_by_na[symbol]
-                           : get_analogs_for_na_button(symbol, analogs_by_na,
-                                                       STANDARD_NA_NAMES);
-        if (analogs.empty()) {
-            button->setToolTip(QString::fromStdString(name));
-            continue;
-        }
-        auto* popup = new NucleicAcidSymbolPopup(unclassified ? "" : symbol,
-                                                 name, analogs, this);
-        modular_btn->setPopupWidget(popup);
-        modular_btn->setEnumItem(unclassified ? -1 : 0);
-        if (unclassified) {
-            button->show();
-        }
-        modular_btn->showPopupIndicatorOnHover(true);
-        m_nucleic_acid_symbol_popups[button] = popup;
-        if (auto* model = getModel()) {
-            popup->setModel(model);
-        }
+        const auto& symbol = res_it->second;
+        add_popup(
+            button,
+            new MonomerSymbolPopup(
+                MonomerToolType::NUCLEIC_ACID, symbol,
+                get_analogs_for_button(symbol, rdkit_extensions::ChainType::RNA,
+                                       analogs_by_na),
+                this),
+            m_nucleic_acid_symbol_popups);
     }
-    // The popups were rebuilt, so their IDs may have changed
-    syncUnclassifiedButtons();
+}
+
+void MonomerToolWidget::updateMonomerSymbolPopups()
+{
+    // The last-used database monomer may have a new name
+    ui->monomer_db_last_used_btn->updateMonomerInfo();
+
+    // Read the table's monomers and scan them once for all of the popups
+    const auto& db = rdkit_extensions::MonomerDatabase::instance();
+    const auto table_symbols =
+        get_symbols_by_natural_analog(get_monomer_database_table_monomers(
+            db.getCustomMonomers(), db.getCoreMonomers()));
+    auto update_popups = [&table_symbols](auto& popups) {
+        for (auto& [button, popup] : popups) {
+            popup->updateFromDatabase(table_symbols);
+            auto* modular_btn = static_cast<ModularToolButton*>(button);
+            // A button whose popup would be empty behaves like a button
+            // without a popup. This also hides the popup if it's open, and it
+            // copies the popup's possibly updated tooltip to the button. The
+            // tooltip is all that a database change can change: the button's
+            // monomer, and so its text, icon and style sheet, never changes.
+            modular_btn->setPopupEnabled(!popup->isEmpty());
+        }
+    };
+    update_popups(m_amino_acid_symbol_popups);
+    update_popups(m_nucleic_acid_symbol_popups);
 }
 
 void MonomerToolWidget::connectLocalSlots()
@@ -347,9 +288,9 @@ void MonomerToolWidget::updateWidgetsEnabled()
 
     // Enable individual nucleic acid component buttons only if that
     // component type is in the selection (or there's no monomer selection)
-    auto base_btns = std::to_array<QToolButton*>(
-        {ui->na_a_btn, ui->na_c_btn, ui->na_g_btn, ui->na_u_btn, ui->na_t_btn,
-         ui->na_n_btn, ui->na_unclassified_btn});
+    auto base_btns =
+        std::to_array<QToolButton*>({ui->na_a_btn, ui->na_c_btn, ui->na_g_btn,
+                                     ui->na_u_btn, ui->na_t_btn, ui->na_n_btn});
     for (auto* btn : base_btns) {
         btn->setEnabled(!has_monomer_selection || has_na_base);
     }
@@ -372,6 +313,7 @@ std::unordered_set<QAbstractButton*> MonomerToolWidget::getCheckableButtons()
             buttons.insert(button);
         }
     }
+    buttons.insert(ui->monomer_db_last_used_btn);
     return buttons;
 }
 
@@ -398,14 +340,13 @@ void MonomerToolWidget::updateCheckedButton()
         ui->nucleic_monomer_btn->setChecked(true);
         ui->amino_or_nucleic_stack->setCurrentWidget(ui->nucleic_page);
     }
-    // No monomer button is checked while there's a selection
+    // No monomer button is checked while there's a selection. While the
+    // page's database monomer is active, the last-used button is checked
+    // instead of a page button.
     auto& page_button = amino_acid_page ? amino_button : nucleic_button;
+    const auto db_monomer = model->getMonomerDbMonomer();
     if (has_sel) {
         page_button = nullptr;
-    } else if (draw_tool == DrawTool::MONOMER_DB_MONOMER &&
-               !model->getMonomerDbMonomer().symbol.empty()) {
-        page_button =
-            amino_acid_page ? ui->aa_unclassified_btn : ui->na_unclassified_btn;
     } else if (draw_tool == DrawTool::MONOMER) {
         page_button =
             amino_acid_page
@@ -423,6 +364,13 @@ void MonomerToolWidget::updateCheckedButton()
     check_button_or_uncheck_group(nucleic_button, ui->nucleic_monomer_group);
     check_button_or_uncheck_group(connection_button,
                                   ui->monomeric_connection_group);
+    ui->monomer_db_last_used_btn->setMonomer(db_monomer);
+    ui->monomer_db_last_used_btn->setChecked(
+        !has_sel && draw_tool == DrawTool::MONOMER_DB_MONOMER &&
+        !db_monomer.symbol.empty());
+    if (m_monomer_db_popup != nullptr) {
+        m_monomer_db_popup->syncSelectionToModel();
+    }
     const bool custom_monomer_selected = draw_tool == DrawTool::CUSTOM_MONOMER;
     ui->custom_monomer_btn->setChecked(custom_monomer_selected);
     ui->custom_monomer_btn->setChainType(
@@ -441,9 +389,6 @@ void MonomerToolWidget::updateCheckedButton()
     // sync amino acid analog popup state
     auto analog = model->getValueString(ModelKey::AMINO_ACID_SYMBOL);
     for (auto& [btn, popup] : m_amino_acid_symbol_popups) {
-        if (btn == ui->aa_unclassified_btn) {
-            continue;
-        }
         auto* modular_btn = qobject_cast<ModularToolButton*>(btn);
         Q_ASSERT_X(modular_btn, "MonomerToolWidget",
                    "Expected ModularToolButton");
@@ -469,12 +414,10 @@ void MonomerToolWidget::updateCheckedButton()
                          .value<NucleicAcidMutation>()
                          .symbol;
     auto active_it = m_nucleic_acid_symbol_popups.find(nucleic_button);
-    if (active_it != m_nucleic_acid_symbol_popups.end() &&
-        nucleic_button != ui->na_unclassified_btn) {
+    if (active_it != m_nucleic_acid_symbol_popups.end()) {
         std::unordered_set<QString> other_standards;
         for (auto& [other_btn, other_popup] : m_nucleic_acid_symbol_popups) {
-            if (other_btn != nucleic_button &&
-                other_btn != ui->na_unclassified_btn) {
+            if (other_btn != nucleic_button) {
                 other_standards.insert(other_popup->getSymbolForId(0));
             }
         }
@@ -493,8 +436,6 @@ void MonomerToolWidget::updateCheckedButton()
             break;
         }
     }
-
-    syncUnclassifiedButtons();
 
     ui->na_rna_btn->setEnumItem(static_cast<int>(model->getRNANucleobase()));
     ui->na_dna_btn->setEnumItem(static_cast<int>(model->getDNANucleobase()));
@@ -582,10 +523,6 @@ ping_or_set_model_value(SketcherModel* model, const ModelKey key, const T value)
 
 void MonomerToolWidget::onAminoAcidClicked(QAbstractButton* button)
 {
-    if (button == ui->aa_unclassified_btn) {
-        onUnclassifiedButtonClicked(button);
-        return;
-    }
     on_tool_clicked<AminoAcidTool>(getModel(), ModelKey::AMINO_ACID_TOOL,
                                    m_button_amino_acid_bimap, button);
 
@@ -607,41 +544,49 @@ void MonomerToolWidget::onAminoAcidClicked(QAbstractButton* button)
 void MonomerToolWidget::onCustomMonomerDialogAccepted(
     const std::string& smiles, const rdkit_extensions::ChainType monomer_type)
 {
-    auto model = getModel();
-    auto custom_monomer_value = QVariant::fromValue(
-        std::make_pair(QString::fromStdString(smiles), monomer_type));
-    if (!model->hasActiveSelection()) {
-        // there's no selection, so we switch to the custom monomer tool with
-        // the new monomer
-        std::unordered_map<ModelKey, QVariant> values = {
-            {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
-            {ModelKey::DRAW_TOOL,
-             QVariant::fromValue(DrawTool::CUSTOM_MONOMER)},
-            {ModelKey::CUSTOM_MONOMER, custom_monomer_value}};
-        if (monomer_type != rdkit_extensions::ChainType::CHEM) {
-            // switch to the AMINO or NUCLEIC tab to match the custom monomer's
-            // type
-            auto monomer_tool_type =
-                monomer_type == rdkit_extensions::ChainType::PEPTIDE
-                    ? MonomerToolType::AMINO_ACID
-                    : MonomerToolType::NUCLEIC_ACID;
-            values.insert({ModelKey::MONOMER_TOOL_TYPE,
-                           QVariant::fromValue(monomer_tool_type)});
-        }
-        model->setValues(values);
-    } else {
-        // setValue also pings the model to mutate the selection, while
-        // remembering the custom monomer for the next time the dialog opens.
-        model->setValue(ModelKey::CUSTOM_MONOMER, custom_monomer_value);
+    const auto database_monomer =
+        rdkit_extensions::MonomerDatabase::instance().findMonomerBySmiles(
+            smiles, monomer_type);
+    if (database_monomer) {
+        // The structure is already in the database, so use the database monomer
+        // instead of a SMILES monomer. This either activates it (through the
+        // side bar button if the user drew a standard monomer (e.g. alanine or
+        // dA), or through the monomer database button otherwise) or, if there's
+        // a selection, mutates the selected monomers.
+        activateMonomerTool(*database_monomer);
+        return;
     }
+
+    auto model = getModel();
+    const auto custom_monomer_value = QVariant::fromValue(
+        std::make_pair(QString::fromStdString(smiles), monomer_type));
+    if (model->hasActiveSelection()) {
+        // setValue pings the model, which mutates the selection. The draw tool
+        // is left unchanged.
+        model->setValue(ModelKey::CUSTOM_MONOMER, custom_monomer_value);
+        return;
+    }
+
+    // there's no selection, so we switch to the custom monomer tool with the
+    // new monomer
+    std::unordered_map<ModelKey, QVariant> values = {
+        {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
+        {ModelKey::DRAW_TOOL, QVariant::fromValue(DrawTool::CUSTOM_MONOMER)},
+        {ModelKey::CUSTOM_MONOMER, custom_monomer_value}};
+    if (monomer_type != rdkit_extensions::ChainType::CHEM) {
+        // Switch to the matching polymer-type tab.
+        const auto monomer_tool_type =
+            monomer_type == rdkit_extensions::ChainType::PEPTIDE
+                ? MonomerToolType::AMINO_ACID
+                : MonomerToolType::NUCLEIC_ACID;
+        values.insert({ModelKey::MONOMER_TOOL_TYPE,
+                       QVariant::fromValue(monomer_tool_type)});
+    }
+    model->setValues(values);
 }
 
 void MonomerToolWidget::onNucleicAcidClicked(QAbstractButton* button)
 {
-    if (button == ui->na_unclassified_btn) {
-        onUnclassifiedButtonClicked(button);
-        return;
-    }
     on_tool_clicked<NucleicAcidTool>(getModel(), ModelKey::NUCLEIC_ACID_TOOL,
                                      m_button_nucleic_acid_bimap, button);
     // if one of the full nucleotide buttons was clicked, we also need to inform
@@ -675,62 +620,60 @@ void MonomerToolWidget::onNucleicAcidClicked(QAbstractButton* button)
                             NucleicAcidMutation{na_tool, symbol});
 }
 
-void MonomerToolWidget::onUnclassifiedButtonClicked(QAbstractButton* button)
-{
-    auto* modular_button = qobject_cast<ModularToolButton*>(button);
-    const int id = modular_button->getEnumItem();
-    if (id == -1) {
-        // The button has no monomer, so the click opened its popup instead
-        updateCheckedButton();
-        return;
-    }
-    // A choice from the popup has already updated the button's ID. A CHEM
-    // monomer belongs to the page that the button is on.
-    if (button == ui->aa_unclassified_btn) {
-        activateMonomerDbMonomer(
-            m_amino_acid_symbol_popups.at(button)->getMonomerForId(id),
-            MonomerToolType::AMINO_ACID);
-    } else {
-        activateMonomerDbMonomer(
-            m_nucleic_acid_symbol_popups.at(button)->getMonomerForId(id),
-            MonomerToolType::NUCLEIC_ACID);
-    }
-}
-
-/**
- * Point an Unclassified button at the popup entry for the given monomer, or at
- * nothing if the monomer is empty or isn't in the button's popup
- */
-template <typename T> static void
-sync_unclassified_button(ModularToolButton* button,
-                         const std::unordered_map<QAbstractButton*, T*>& popups,
-                         const rdkit_extensions::MonomerID& monomer)
-{
-    int id = -1;
-    auto it = popups.find(button);
-    if (!monomer.symbol.empty() && it != popups.end()) {
-        for (const auto& packet : it->second->getButtonPackets()) {
-            if (it->second->getMonomerForId(packet.enum_int) == monomer) {
-                id = packet.enum_int;
-                break;
-            }
-        }
-    }
-    button->setEnumItem(id);
-}
-
-void MonomerToolWidget::syncUnclassifiedButtons()
+void MonomerToolWidget::onMonomerDbButtonClicked()
 {
     auto* model = getModel();
     if (model == nullptr) {
         return;
     }
-    sync_unclassified_button(
-        ui->aa_unclassified_btn, m_amino_acid_symbol_popups,
-        model->getMonomerDbMonomer(MonomerToolType::AMINO_ACID));
-    sync_unclassified_button(
-        ui->na_unclassified_btn, m_nucleic_acid_symbol_popups,
-        model->getMonomerDbMonomer(MonomerToolType::NUCLEIC_ACID));
+    auto* popup = getMonomerDatabasePopup();
+    if (popup->isVisible()) {
+        popup->hide();
+        return;
+    }
+    popup->showPopup();
+}
+
+void MonomerToolWidget::onMonomerDbLastUsedButtonClicked()
+{
+    auto* model = getModel();
+    if (model == nullptr) {
+        return;
+    }
+    // The page's last-used database monomer belongs on the current page.
+    // Nothing happens if there isn't one.
+    activateMonomerDbMonomer(model->getMonomerDbMonomer());
+}
+
+void MonomerToolWidget::onMonomerDatabaseRequested(
+    const MonomerDatabaseFilter& filter)
+{
+    if (getModel() == nullptr) {
+        return;
+    }
+    getMonomerDatabasePopup()->showPopupWithFilter(filter);
+}
+
+MonomerDatabasePopup* MonomerToolWidget::getMonomerDatabasePopup()
+{
+    if (m_monomer_db_popup == nullptr) {
+        m_monomer_db_popup =
+            new MonomerDatabasePopup(getModel(), ui->monomer_db_btn, this);
+        m_monomer_db_popup->setLoadDatabaseVisible(
+            m_load_monomer_database_visible);
+        configure_button_popup(ui->monomer_db_btn, m_monomer_db_popup);
+        connect(m_monomer_db_popup, &MonomerDatabasePopup::monomerChosen, this,
+                &MonomerToolWidget::activateMonomerTool);
+    }
+    return m_monomer_db_popup;
+}
+
+void MonomerToolWidget::setLoadMonomerDatabaseVisible(bool visible)
+{
+    m_load_monomer_database_visible = visible;
+    if (m_monomer_db_popup != nullptr) {
+        m_monomer_db_popup->setLoadDatabaseVisible(visible);
+    }
 }
 
 void MonomerToolWidget::activateMonomerDbMonomer(
@@ -749,20 +692,103 @@ void MonomerToolWidget::activateMonomerDbMonomer(
     } else if (monomer.chain_type == rdkit_extensions::ChainType::RNA) {
         page = MonomerToolType::NUCLEIC_ACID;
     }
+    // Pinging the page's database monomer key mutates any selected monomers of
+    // a matching type. The page's AMINO_ACID_TOOL or NUCLEIC_ACID_TOOL is left
+    // alone, so it still names the page's last standard monomer button.
+    activateMonomer(
+        page, DrawTool::MONOMER_DB_MONOMER,
+        {{get_monomer_db_monomer_key(page), QVariant::fromValue(monomer)}});
+}
+
+/**
+ * Find the standard monomer button whose long-press popup lists the given
+ * monomer. The buttons are searched in tool order, which keeps the choice
+ * deterministic, and a button whose own standard monomer it is wins over a
+ * button that lists it as an analog (e.g. dR is in the R button's popup, but
+ * it belongs to the dR button).
+ * @return the button's tool, or nullopt if no popup lists the monomer
+ */
+template <typename T> static std::optional<T> find_tool_for_popup_monomer(
+    const boost::bimap<QAbstractButton*, T>& button_tool_bimap,
+    const std::unordered_map<QAbstractButton*, MonomerSymbolPopup*>& popups,
+    const rdkit_extensions::MonomerID& monomer)
+{
+    std::optional<T> analog_tool;
+    // Note that the right view is sorted by tool
+    for (const auto& tool_and_button : button_tool_bimap.right) {
+        auto popup_it = popups.find(tool_and_button.second);
+        if (popup_it == popups.end()) {
+            continue;
+        }
+        auto id = popup_it->second->getIdForMonomer(monomer);
+        if (id == 0) {
+            return tool_and_button.first;
+        } else if (id.has_value() && !analog_tool.has_value()) {
+            analog_tool = tool_and_button.first;
+        }
+    }
+    return analog_tool;
+}
+
+bool MonomerToolWidget::activatePopupMonomer(
+    const rdkit_extensions::MonomerID& monomer)
+{
+    if (getModel() == nullptr) {
+        return false;
+    }
+    const auto symbol = QString::fromStdString(monomer.symbol);
+    if (monomer.chain_type == rdkit_extensions::ChainType::PEPTIDE) {
+        auto tool = find_tool_for_popup_monomer(
+            m_button_amino_acid_bimap, m_amino_acid_symbol_popups, monomer);
+        if (!tool.has_value()) {
+            return false;
+        }
+        // Pinging AMINO_ACID_SYMBOL mutates any selected amino acids
+        activateMonomer(
+            MonomerToolType::AMINO_ACID, DrawTool::MONOMER,
+            {{ModelKey::AMINO_ACID_TOOL, QVariant::fromValue(*tool)},
+             {ModelKey::AMINO_ACID_SYMBOL, QVariant::fromValue(symbol)}});
+        return true;
+    }
+    if (monomer.chain_type == rdkit_extensions::ChainType::RNA) {
+        auto tool = find_tool_for_popup_monomer(
+            m_button_nucleic_acid_bimap, m_nucleic_acid_symbol_popups, monomer);
+        if (!tool.has_value()) {
+            return false;
+        }
+        // Pinging NUCLEIC_ACID_SYMBOL mutates any selected nucleic acid
+        // monomers of the tool's monomer type
+        activateMonomer(
+            MonomerToolType::NUCLEIC_ACID, DrawTool::MONOMER,
+            {{ModelKey::NUCLEIC_ACID_TOOL, QVariant::fromValue(*tool)},
+             {ModelKey::NUCLEIC_ACID_SYMBOL,
+              QVariant::fromValue(NucleicAcidMutation{*tool, symbol})}});
+        return true;
+    }
+    return false;
+}
+
+void MonomerToolWidget::activateMonomerTool(
+    const rdkit_extensions::MonomerID& monomer)
+{
+    if (!activatePopupMonomer(monomer)) {
+        activateMonomerDbMonomer(monomer);
+    }
+}
+
+void MonomerToolWidget::activateMonomer(
+    MonomerToolType page, DrawTool draw_tool,
+    std::unordered_map<ModelKey, QVariant> values)
+{
+    auto* model = getModel();
     // Note that setValues() pings every key, so each key here must be checked
-    // against SketcherWidget::applyModelValuePingToTargets. Pinging the page's
-    // database monomer key mutates any selected monomers of a matching type.
-    std::unordered_map<ModelKey, QVariant> values = {
-        {get_monomer_db_monomer_key(page), QVariant::fromValue(monomer)},
-        {ModelKey::MONOMER_TOOL_TYPE, QVariant::fromValue(page)},
-    };
+    // against SketcherWidget::applyModelValuePingToTargets
+    values.emplace(ModelKey::MONOMER_TOOL_TYPE, QVariant::fromValue(page));
     if (!model->hasActiveSelection()) {
-        // Activate the monomer. SketcherModel records it as the page's last
-        // monomeric tool. The page's AMINO_ACID_TOOL or NUCLEIC_ACID_TOOL is
-        // left alone, so it still names the page's last standard monomer
-        // button. (A mutation deliberately leaves the draw tool unchanged.)
-        values.emplace(ModelKey::DRAW_TOOL,
-                       QVariant::fromValue(DrawTool::MONOMER_DB_MONOMER));
+        // Activate the monomer. SketcherModel records the draw tool as the
+        // page's last monomeric tool. (A mutation deliberately leaves the draw
+        // tool unchanged.)
+        values.emplace(ModelKey::DRAW_TOOL, QVariant::fromValue(draw_tool));
     }
     model->setValues(values);
 }

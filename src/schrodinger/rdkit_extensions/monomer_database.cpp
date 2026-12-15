@@ -1,6 +1,8 @@
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 
+#include <algorithm>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -8,12 +10,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <unordered_set>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/functional/hash.hpp>
 #include <boost/json.hpp>
 #include <boost/noncopyable.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <queue>
 
@@ -33,10 +38,13 @@
 #include "sqlite3.h"
 
 #include "schrodinger/rdkit_extensions/capture_rdkit_log.h"
+#include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
+#include "schrodinger/rdkit_extensions/monomer_core_query.h"
 #include "schrodinger/rdkit_extensions/monomer_db_schema.h"
 #include "schrodinger/rdkit_extensions/monomer_db_default_monomers.h"
 #include "schrodinger/rdkit_extensions/monomer_utils.h"
+#include "schrodinger/rdkit_extensions/molops.h"
 #include "schrodinger/rdkit_extensions/stereochemistry.h"
 
 using managed_db_t = std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)>;
@@ -626,12 +634,165 @@ std::vector<std::string> enumerate_smiles(const std::string& smiles)
 
     return enumerated_smiles;
 }
+
+/**
+ * A key used to decide whether two monomer SMILES describe the same monomer,
+ * regardless of how each one was written. Two monomers match if their
+ * structures are identical and, for every attachment point where both
+ * signatures have an entry in leaving_groups, those entries are identical.
+ * Created by get_monomer_smiles_signature().
+ */
+struct monomer_smiles_signature_t {
+    /// Canonical CXSMILES of the monomer, with every attachment point written
+    /// as an R-group dummy atom (i.e. with leaving atoms replaced by dummy
+    /// atoms). The only CXSMILES data included is AND/OR stereo groups.
+    std::string structure;
+
+    /// Explicit leaving atoms, keyed by attachment point number. Each value
+    /// is the leaving atom's "<atomic number>/<isotope>/<radical electrons>".
+    /// Charges and hydrogens on leaving atoms are deliberately omitted so that
+    /// differences in protonation state don't prevent a match. Attachment
+    /// points without an explicit leaving atom (i.e. ones written as a
+    /// wildcard or as an _R label on a core atom) have no entry.
+    std::map<unsigned int, std::string> leaving_groups;
+};
+
+/**
+ * Compute the signature used to decide whether two monomer SMILES describe
+ * the same monomer. Unlike canonicalize_monomer_smiles(), which produces the
+ * SMILES that is stored in the database, this function discards information
+ * that findMonomerBySmiles() treats as irrelevant, so its output is only
+ * suitable for comparisons. Specifically:
+ *  - Attachment points written as atom maps (e.g. [OH:2]), numbered wildcards
+ *    (e.g. [2*]), or CXSMILES _R atom labels (e.g. |$;_R2$|) all give the
+ *    same signature. An _R label on a core atom (as opposed to on a leaving
+ *    atom) is treated as an attachment point with no leaving group.
+ *  - Hydrogens that are not attachment points are removed (subject to
+ *    RDKit's default removeHs rules).
+ *  - Absolute stereo groups and all other CXSMILES data except AND/OR stereo
+ *    groups (e.g. PDB atom names stored as atom properties) are omitted.
+ *
+ * @param smiles The monomer SMILES or CXSMILES
+ * @return The signature, or std::nullopt if the SMILES cannot be parsed or
+ * sanitized, if two atoms use the same attachment point number, or if a
+ * leaving atom is not bonded to exactly one non-hydrogen atom.
+ */
+std::optional<monomer_smiles_signature_t>
+get_monomer_smiles_signature(const std::string& smiles)
+{
+    // The canonical SMILES in the signature changes depending on whether we
+    // use legacy or modern stereo, so force modern stereo here. Otherwise,
+    // changing the global setting after the signature cache is populated
+    // could prevent stereo monomers from matching.
+    schrodinger::rdkit_extensions::UseModernStereoPerception use_modern_stereo;
+
+    RDKit::SmilesParserParams params;
+    params.removeHs = false;
+    std::unique_ptr<RDKit::RWMol> mol;
+    try {
+        mol.reset(RDKit::SmilesToMol(smiles, params));
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (!mol) {
+        return std::nullopt;
+    }
+
+    // Keep hydrogen attachment atoms even when their number uses a CX label.
+    for (auto* atom : mol->atoms()) {
+        if (atom->getAtomicNum() == 1) {
+            if (const auto number =
+                    schrodinger::rdkit_extensions::get_attachment_point_num(
+                        *atom)) {
+                atom->setAtomMapNum(*number);
+            }
+        }
+    }
+    RDKit::MolOps::RemoveHsParameters remove_h_params;
+    remove_h_params.removeMapped = false;
+    RDKit::MolOps::removeHs(*mol, remove_h_params);
+
+    std::vector<std::pair<unsigned int, unsigned int>> attachment_atoms;
+    monomer_smiles_signature_t result;
+    for (const auto* atom : mol->atoms()) {
+        const auto number =
+            schrodinger::rdkit_extensions::get_attachment_point_num(*atom);
+        if (!number) {
+            continue;
+        }
+        // A mapped leaving atom may carry an explicit hydrogen (e.g. [O:2][H]).
+        // Apart from hydrogens, an attachment atom must have exactly one
+        // neighbor in the monomer core.
+        size_t non_hydrogen_neighbors = 0;
+        for (const auto* neighbor : mol->atomNeighbors(atom)) {
+            non_hydrogen_neighbors += neighbor->getAtomicNum() != 1;
+        }
+        const bool core_atom_label =
+            atom->getAtomicNum() > 1 && atom->getAtomMapNum() == 0;
+        if (!core_atom_label && non_hydrogen_neighbors != 1) {
+            return std::nullopt;
+        }
+        attachment_atoms.emplace_back(*number, atom->getIdx());
+
+        // Mapped explicit leaving groups are ignored when the other structure
+        // leaves its corresponding attachment uncapped. When both structures
+        // specify a leaving group, its element must agree. Hydrogens and
+        // charges on the leaving atom are deliberately omitted so that
+        // differences in protonation state don't prevent a match.
+        if (!core_atom_label && atom->getAtomicNum() != 0) {
+            result.leaving_groups[*number] =
+                fmt::format("{}/{}/{}", atom->getAtomicNum(),
+                            atom->getIsotope(), atom->getNumRadicalElectrons());
+        }
+    }
+    std::ranges::sort(attachment_atoms);
+    for (size_t i = 1; i < attachment_atoms.size(); ++i) {
+        if (attachment_atoms[i - 1].first == attachment_atoms[i].first) {
+            return std::nullopt;
+        }
+    }
+
+    try {
+        schrodinger::rdkit_extensions::
+            replace_leaving_groups_with_attachment_point_dummies(*mol);
+        RDKit::MolOps::sanitizeMol(*mol);
+        // Unmarked stereocenters are already absolute. The editor may add an
+        // explicit ABS group; it does not change their meaning. Retain AND/OR
+        // groups, which do change the meaning of the stereochemistry.
+        auto stereo_groups = mol->getStereoGroups();
+        std::erase_if(stereo_groups, [](const auto& group) {
+            return group.getGroupType() ==
+                   RDKit::StereoGroupType::STEREO_ABSOLUTE;
+        });
+        mol->setStereoGroups(std::move(stereo_groups));
+        const RDKit::SmilesWriteParams write_params;
+        result.structure = RDKit::MolToCXSmiles(
+            *mol, write_params,
+            RDKit::SmilesWrite::CXSmilesFields::CX_ENHANCEDSTEREO);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    return result;
+}
 } // namespace
 
 namespace schrodinger
 {
 namespace rdkit_extensions
 {
+struct MonomerDatabase::monomer_smiles_candidate_t {
+    MonomerID id;
+    monomer_smiles_signature_t signature;
+
+    /// Whether the monomer is its own natural analog, i.e. a standard monomer
+    /// such as A or G
+    bool is_standard;
+
+    /// Whether the monomer's symbol is in the core database. This is true for
+    /// a custom monomer that overrides a core monomer.
+    bool is_core;
+};
+
 // this needs to live in the same namespace as MonomerInfo
 static MonomerInfo tag_invoke(boost::json::value_to_tag<MonomerInfo>,
                               boost::json::value const& jv)
@@ -899,6 +1060,74 @@ opt_string_t MonomerDatabase::getMonomerSmiles(const std::string& monomer_id,
                                   smiles_getter, boost::trim_copy(monomer_id));
 }
 
+std::optional<MonomerID>
+MonomerDatabase::findMonomerBySmiles(const std::string& smiles,
+                                     ChainType polymer_type) const
+{
+    const auto query = get_monomer_smiles_signature(smiles);
+    if (!query) {
+        return std::nullopt;
+    }
+
+    auto cache_it = m_monomer_smiles_signature_cache.find(polymer_type);
+    if (cache_it == m_monomer_smiles_signature_cache.end()) {
+        std::unordered_set<std::string> core_symbols;
+        for (auto& info :
+             getMonomers({m_core_monomers_db}, polymer_type, false)) {
+            if (info.symbol) {
+                core_symbols.insert(std::move(*info.symbol));
+            }
+        }
+        std::vector<monomer_smiles_candidate_t> candidates;
+        for (const auto& info : getActiveMonomersByPolymerType(polymer_type)) {
+            if (!info.smiles) {
+                continue;
+            }
+            if (const auto candidate =
+                    get_monomer_smiles_signature(*info.smiles)) {
+                candidates.push_back({MonomerID{*info.symbol, polymer_type},
+                                      *candidate,
+                                      info.natural_analog == info.symbol,
+                                      core_symbols.contains(*info.symbol)});
+            }
+        }
+        // When multiple library entries have an identical structure, prefer
+        // standard monomers (e.g. A rather than a custom copy of alanine with
+        // a natural analog of A), then monomers whose symbol is in the core
+        // database, then the lexically first HELM symbol, which makes lookup
+        // deterministic.
+        std::ranges::sort(candidates, [](const auto& lhs, const auto& rhs) {
+            return std::forward_as_tuple(!lhs.is_standard, !lhs.is_core,
+                                         lhs.id.symbol) <
+                   std::forward_as_tuple(!rhs.is_standard, !rhs.is_core,
+                                         rhs.id.symbol);
+        });
+        cache_it = m_monomer_smiles_signature_cache
+                       .emplace(polymer_type, std::move(candidates))
+                       .first;
+    }
+
+    for (const auto& candidate : cache_it->second) {
+        if (candidate.signature.structure != query->structure) {
+            continue;
+        }
+        bool leaving_groups_match = true;
+        for (const auto& [number, query_group] : query->leaving_groups) {
+            const auto candidate_group =
+                candidate.signature.leaving_groups.find(number);
+            if (candidate_group != candidate.signature.leaving_groups.end() &&
+                candidate_group->second != query_group) {
+                leaving_groups_match = false;
+                break;
+            }
+        }
+        if (leaving_groups_match) {
+            return candidate.id;
+        }
+    }
+    return std::nullopt;
+}
+
 opt_string_t MonomerDatabase::getNaturalAnalog(const std::string& monomer_id,
                                                ChainType polymer_type) const
 {
@@ -1089,6 +1318,400 @@ MonomerDatabase::getAllSMILES() const
     }
 
     return ret;
+}
+
+namespace
+{
+
+std::optional<AttachmentStereo> captureAttachmentStereo(
+    const RDKit::ROMol& mol, const RDKit::Atom& atom,
+    const std::unordered_map<unsigned int, unsigned int>& dummy_numbers)
+{
+    const auto tag = atom.getChiralTag();
+    if (tag != RDKit::Atom::CHI_TETRAHEDRAL_CW &&
+        tag != RDKit::Atom::CHI_TETRAHEDRAL_CCW) {
+        return std::nullopt;
+    }
+
+    AttachmentStereo stereo{atom.getIdx(), tag, {}};
+    for (const auto* bond : mol.atomBonds(&atom)) {
+        const auto neighbor_idx = bond->getOtherAtomIdx(atom.getIdx());
+        if (auto it = dummy_numbers.find(neighbor_idx);
+            it != dummy_numbers.end()) {
+            stereo.neighbors.push_back({it->second, true});
+        } else {
+            stereo.neighbors.push_back({neighbor_idx, false});
+        }
+    }
+    return stereo;
+}
+
+unsigned int indexAfterRemoval(unsigned int idx,
+                               const std::vector<unsigned int>& removed_indices)
+{
+    return idx - static_cast<unsigned int>(
+                     std::lower_bound(removed_indices.begin(),
+                                      removed_indices.end(), idx) -
+                     removed_indices.begin());
+}
+
+void reindexAttachmentStereo(AttachmentStereo& stereo,
+                             const std::vector<unsigned int>& removed_indices)
+{
+    stereo.atom_idx = indexAfterRemoval(stereo.atom_idx, removed_indices);
+    for (auto& neighbor : stereo.neighbors) {
+        if (!neighbor.is_rgroup) {
+            neighbor.index = indexAfterRemoval(neighbor.index, removed_indices);
+        }
+    }
+}
+
+/**
+ * Re-apply a chiral tag recorded by captureAttachmentStereo() after the
+ * atom's bonds were rebuilt (a dummy removed and an R-group bonded in its
+ * place). RDKit chiral tags are relative to bond order, so the tag is
+ * inverted when the new bond order is an odd permutation of the original.
+ * @return false if a recorded neighbor is missing from mol.
+ */
+template <typename ResolveNeighbor>
+bool restoreAttachmentStereo(RDKit::RWMol& mol, unsigned int atom_idx,
+                             const AttachmentStereo& stereo,
+                             ResolveNeighbor resolve_neighbor)
+{
+    RDKit::INT_LIST original_bond_order;
+    for (const auto& neighbor : stereo.neighbors) {
+        const auto neighbor_idx = resolve_neighbor(neighbor);
+        if (!neighbor_idx) {
+            return false;
+        }
+        const auto* bond = mol.getBondBetweenAtoms(atom_idx, *neighbor_idx);
+        if (!bond) {
+            return false;
+        }
+        original_bond_order.push_back(static_cast<int>(bond->getIdx()));
+    }
+    auto* atom = mol.getAtomWithIdx(atom_idx);
+    if (original_bond_order.size() != atom->getDegree()) {
+        return false;
+    }
+    atom->setChiralTag(stereo.chiral_tag);
+    if (atom->getPerturbationOrder(original_bond_order) % 2 != 0) {
+        atom->invertChirality();
+    }
+    return true;
+}
+
+} // namespace
+
+std::optional<CoreQuery> parseCoreQuery(const std::string& core_smiles)
+{
+    std::unique_ptr<RDKit::RWMol> core_mol(
+        RDKit::SmilesToMol(core_smiles, 0, false));
+    if (!core_mol) {
+        return std::nullopt;
+    }
+
+    struct CoreDummy {
+        unsigned int idx;
+        unsigned int attach_idx;
+        unsigned int number;
+    };
+    std::vector<CoreDummy> dummies;
+    std::unordered_map<unsigned int, unsigned int> dummy_numbers;
+    for (auto* atom : core_mol->atoms()) {
+        if (atom->getAtomicNum() != 0) {
+            continue;
+        }
+        std::string label;
+        atom->getPropIfPresent(RDKit::common_properties::atomLabel, label);
+        // CORE_SMILES atomLabel has the number as element 3
+        // ex: _R1, _R2.
+        const auto rgroup_number =
+            static_cast<unsigned int>(std::stoul(std::string(label.substr(2))));
+        auto neighbors = core_mol->atomNeighbors(atom);
+        auto* neighbor = *neighbors.begin();
+        dummies.push_back({atom->getIdx(), neighbor->getIdx(), rgroup_number});
+        dummy_numbers.emplace(atom->getIdx(), rgroup_number);
+    }
+
+    std::vector<AttachmentStereo> attachment_stereo;
+    std::unordered_set<unsigned int> seen_attach_atoms;
+    for (const auto& dummy : dummies) {
+        if (!seen_attach_atoms.insert(dummy.attach_idx).second) {
+            continue;
+        }
+        const auto* attach_atom = core_mol->getAtomWithIdx(dummy.attach_idx);
+        if (auto stereo = captureAttachmentStereo(*core_mol, *attach_atom,
+                                                  dummy_numbers)) {
+            attachment_stereo.push_back(std::move(*stereo));
+        }
+    }
+
+    std::vector<unsigned int> dummy_indices;
+    dummy_indices.reserve(dummies.size());
+    core_mol->beginBatchEdit();
+    for (const auto& dummy : dummies) {
+        dummy_indices.push_back(dummy.idx);
+        core_mol->removeAtom(dummy.idx);
+    }
+    core_mol->commitBatchEdit();
+    if (core_mol->getNumAtoms() == 0) {
+        return std::nullopt;
+    }
+    std::sort(dummy_indices.begin(), dummy_indices.end());
+    std::unordered_map<unsigned int, unsigned int> attach_points;
+    for (const auto& dummy : dummies) {
+        attach_points[dummy.number] =
+            indexAfterRemoval(dummy.attach_idx, dummy_indices);
+    }
+    for (auto& stereo : attachment_stereo) {
+        reindexAttachmentStereo(stereo, dummy_indices);
+    }
+    core_mol->updatePropertyCache(false);
+    RDKit::MolOps::setAromaticity(*core_mol);
+    return CoreQuery{std::move(core_mol), std::move(attach_points),
+                     std::move(attachment_stereo)};
+}
+
+std::optional<std::vector<RGroupQuery>>
+parseRGroupQueries(const std::string& rgroups_json)
+{
+    std::vector<RGroupQuery> rgroups;
+    boost::json::value parsed;
+    try {
+        parsed = boost::json::parse(rgroups_json);
+    } catch (const boost::system::system_error&) {
+        return std::nullopt;
+    }
+    if (!parsed.is_object()) {
+        return std::nullopt;
+    }
+    for (const auto& [name, value] : parsed.as_object()) {
+        // RGROUPs keys contain the number as element 2
+        // ex. R1, R2.
+        const auto rgroup_number =
+            static_cast<unsigned int>(std::stoul(std::string(name.substr(1))));
+        std::unique_ptr<RDKit::RWMol> group_mol(
+            RDKit::SmilesToMol(value.as_string().c_str(), 0, false));
+        if (!group_mol) {
+            return std::nullopt;
+        }
+        group_mol->updatePropertyCache(false);
+        removeHs(*group_mol);
+
+        // RGROUP should only have 1 dummy atom,
+        // this check should go into MonomerInfo::validate()
+        RDKit::Atom* dummy = nullptr;
+        for (auto* atom : group_mol->atoms()) {
+            if (atom->getAtomicNum() == 0) {
+                if (dummy) {
+                    return std::nullopt;
+                }
+                dummy = atom;
+            }
+        }
+        // No dummy atom found or multiple neighbors
+        // this check should go into MonomerInfo::validate()
+        if (!dummy || dummy->getDegree() != 1) {
+            return std::nullopt;
+        }
+        auto neighbors = group_mol->atomNeighbors(dummy);
+        auto* anchor = *neighbors.begin();
+        const auto dummy_idx = dummy->getIdx();
+        const std::unordered_map<unsigned int, unsigned int> dummy_numbers{
+            {dummy_idx, rgroup_number}};
+        auto anchor_stereo =
+            captureAttachmentStereo(*group_mol, *anchor, dummy_numbers);
+        group_mol->removeAtom(dummy_idx);
+        if (anchor_stereo) {
+            reindexAttachmentStereo(*anchor_stereo, {dummy_idx});
+        }
+        group_mol->updatePropertyCache(false);
+        RDKit::MolOps::setAromaticity(*group_mol);
+        const auto anchor_idx = static_cast<int>(anchor->getIdx());
+        rgroups.push_back({rgroup_number, std::move(group_mol), anchor_idx,
+                           std::move(anchor_stereo)});
+    }
+    return std::make_optional(std::move(rgroups));
+}
+
+void removePlainHydrogenRGroups(std::vector<RGroupQuery>& rgroups)
+{
+    std::erase_if(rgroups, [](const RGroupQuery& group) {
+        if (group.mol->getNumAtoms() != 1) {
+            return false;
+        }
+        const auto* atom = group.mol->getAtomWithIdx(0);
+        return atom->getAtomicNum() == 1 && atom->getIsotope() == 0 &&
+               atom->getFormalCharge() == 0;
+    });
+}
+
+std::unique_ptr<RDKit::RWMol>
+makeCoreRGroupVariant(const CoreQuery& core,
+                      const std::vector<RGroupQuery>& rgroups, size_t mask,
+                      bool require_complete_stereo)
+{
+    auto variant = std::make_unique<RDKit::RWMol>(*core.mol);
+    std::unordered_map<unsigned int, unsigned int> group_anchor_indices;
+    std::vector<std::optional<unsigned int>> group_offsets(rgroups.size());
+    for (size_t group_idx = 0; group_idx < rgroups.size(); ++group_idx) {
+        if ((mask & (size_t{1} << group_idx)) == 0) {
+            continue;
+        }
+        const auto& group = rgroups[group_idx];
+        if (group.mol->getNumAtoms() == 0) {
+            continue;
+        }
+        const auto first_group_atom = variant->getNumAtoms();
+        variant->insertMol(*group.mol);
+        const auto anchor_idx =
+            first_group_atom + static_cast<unsigned int>(group.anchor_idx);
+        variant->addBond(core.attach_points.at(group.number), anchor_idx,
+                         RDKit::Bond::SINGLE);
+        group_anchor_indices.emplace(group.number, anchor_idx);
+        group_offsets[group_idx] = first_group_atom;
+    }
+
+    // RDKit interprets a chiral tag relative to bond order. Replacing a
+    // dummy's bond at the end of that order can invert its stereochemistry.
+    for (const auto& stereo : core.attachment_stereo) {
+        const bool complete = std::all_of(
+            stereo.neighbors.begin(), stereo.neighbors.end(),
+            [&](const StereoNeighbor& neighbor) {
+                return !neighbor.is_rgroup ||
+                       group_anchor_indices.contains(neighbor.index);
+            });
+        if (!complete) {
+            // The achiral cache and PDB lookup can still use this variant.
+            // A SMARTS lookup cannot infer stereo across a cut bond.
+            if (require_complete_stereo) {
+                return nullptr;
+            }
+            variant->getAtomWithIdx(stereo.atom_idx)
+                ->setChiralTag(RDKit::Atom::CHI_UNSPECIFIED);
+            continue;
+        }
+        const auto resolve_neighbor =
+            [&](const StereoNeighbor& neighbor) -> std::optional<unsigned int> {
+            if (!neighbor.is_rgroup) {
+                return neighbor.index;
+            }
+            if (auto it = group_anchor_indices.find(neighbor.index);
+                it != group_anchor_indices.end()) {
+                return it->second;
+            }
+            return std::nullopt;
+        };
+        if (!restoreAttachmentStereo(*variant, stereo.atom_idx, stereo,
+                                     resolve_neighbor)) {
+            return nullptr;
+        }
+    }
+    for (size_t group_idx = 0; group_idx < rgroups.size(); ++group_idx) {
+        if (!group_offsets[group_idx] || !rgroups[group_idx].anchor_stereo) {
+            continue;
+        }
+        const auto& group = rgroups[group_idx];
+        const auto offset = *group_offsets[group_idx];
+        const auto resolve_neighbor =
+            [&](const StereoNeighbor& neighbor) -> std::optional<unsigned int> {
+            if (neighbor.is_rgroup) {
+                return core.attach_points.at(group.number);
+            }
+            return offset + neighbor.index;
+        };
+        if (!restoreAttachmentStereo(*variant,
+                                     offset + group.anchor_stereo->atom_idx,
+                                     *group.anchor_stereo, resolve_neighbor)) {
+            return nullptr;
+        }
+    }
+    return variant;
+}
+
+std::optional<std::string> coreRGroupLookupKey(const RDKit::ROMol& mol)
+{
+    try {
+        RDKit::RWMol key_mol(mol);
+        // Use an achiral key to include definitions with unspecified stereo.
+        // The final core/R-group match checks any stereo they do specify.
+        RDKit::MolOps::removeStereochemistry(key_mol);
+        key_mol.beginBatchEdit();
+        for (auto* atom : key_mol.atoms()) {
+            if (atom->getAtomicNum() == 1) {
+                key_mol.removeAtom(atom);
+            }
+        }
+        key_mol.commitBatchEdit();
+        key_mol.updatePropertyCache(false);
+        RDKit::MolOps::setAromaticity(key_mol);
+        for (auto* atom : key_mol.atoms()) {
+            // R-number maps locate core attachment atoms; they are not
+            // compared with labels on the monomer fragment.
+            atom->clearProp(RDKit::common_properties::molAtomMapNumber);
+            atom->setNumExplicitHs(0);
+            atom->setNoImplicit(true);
+            atom->setNumRadicalElectrons(0);
+        }
+        key_mol.updatePropertyCache(false);
+        return RDKit::MolToSmiles(key_mol, false);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+const MonomerDatabase::enumerated_core_rgroup_smiles_map_t&
+MonomerDatabase::getEnumeratedCoreRGroupSmiles() const
+{
+    if (m_core_rgroup_smiles_cache) {
+        return *m_core_rgroup_smiles_cache;
+    }
+
+    enumerated_core_rgroup_smiles_map_t monomers_by_smiles;
+    for (const auto& info :
+         getActiveMonomersByPolymerType(ChainType::PEPTIDE)) {
+        if (!info.core_smiles || info.core_smiles->empty() || !info.rgroups ||
+            info.rgroups->empty() || *info.rgroups == "\"\"") {
+            continue;
+        }
+        const MonomerID id{*info.symbol, ChainType::PEPTIDE};
+        try {
+            auto core = parseCoreQuery(*info.core_smiles);
+            auto rgroups = parseRGroupQueries(*info.rgroups);
+            if (!core || !rgroups) {
+                continue;
+            }
+            // Plain hydrogen rgroups like R1 are unnecessary for matching
+            removePlainHydrogenRGroups(*rgroups);
+            // Avoid exponential index growth for unusually many R-groups.
+            // This is very unlikely.
+            if (rgroups->size() > 10) {
+                continue;
+            }
+
+            const size_t variant_count = size_t{1} << rgroups->size();
+            for (size_t mask = 0; mask < variant_count; ++mask) {
+                auto variant = makeCoreRGroupVariant(*core, *rgroups, mask);
+                if (!variant) {
+                    continue;
+                }
+                auto key = coreRGroupLookupKey(*variant);
+                if (!key) {
+                    continue;
+                }
+                auto& entries = monomers_by_smiles[*key];
+                if (std::find(entries.begin(), entries.end(), id) ==
+                    entries.end()) {
+                    entries.push_back(id);
+                }
+            }
+        } catch (const std::exception&) {
+            continue;
+        }
+    }
+    m_core_rgroup_smiles_cache = std::move(monomers_by_smiles);
+    return *m_core_rgroup_smiles_cache;
 }
 
 const MonomerDatabase::enumerated_core_smiles_map_t&
@@ -1297,16 +1920,21 @@ MonomerDatabase::getComplexMonomerQueries() const
 void MonomerDatabase::onDatabaseChanged()
 {
     m_enumerated_core_smiles_cache.reset();
+    m_monomer_smiles_signature_cache.clear();
+    m_core_rgroup_smiles_cache.reset();
     m_complex_monomer_queries.reset();
     m_database_changed();
 }
 
-[[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
-MonomerDatabase::getMonomersByNaturalAnalog(ChainType polymer_type) const
+/**
+ * @return the given monomers grouped by their natural analog, in their
+ * original order. Monomers without a natural analog are skipped.
+ */
+static std::unordered_map<std::string, std::vector<MonomerInfo>>
+group_by_natural_analog(std::vector<MonomerInfo> monomers)
 {
     std::unordered_map<std::string, std::vector<MonomerInfo>> result;
-    for (auto& monomer : getMonomers({m_core_monomers_db, m_custom_monomers_db},
-                                     polymer_type, true)) {
+    for (auto& monomer : monomers) {
         if (monomer.natural_analog) {
             result[*monomer.natural_analog].push_back(std::move(monomer));
         }
@@ -1314,11 +1942,47 @@ MonomerDatabase::getMonomersByNaturalAnalog(ChainType polymer_type) const
     return result;
 }
 
+[[nodiscard]] std::unordered_map<std::string, std::vector<MonomerInfo>>
+MonomerDatabase::getMonomersByNaturalAnalog(ChainType polymer_type) const
+{
+    return group_by_natural_analog(getMonomers(
+        {m_core_monomers_db, m_custom_monomers_db}, polymer_type, true));
+}
+
+std::unordered_map<std::string, std::vector<MonomerInfo>>
+MonomerDatabase::getCoreMonomersByNaturalAnalog(ChainType polymer_type) const
+{
+    return group_by_natural_analog(
+        getMonomers({m_core_monomers_db}, polymer_type, true));
+}
+
 std::vector<MonomerInfo>
 MonomerDatabase::getMonomersByPolymerType(ChainType polymer_type) const
 {
     return getMonomers({m_core_monomers_db, m_custom_monomers_db}, polymer_type,
                        false);
+}
+
+std::vector<MonomerInfo>
+MonomerDatabase::getActiveMonomersByPolymerType(ChainType polymer_type) const
+{
+    std::vector<MonomerInfo> active_monomers;
+    std::unordered_map<std::string, size_t> positions;
+    // getMonomersByPolymerType() lists custom monomers after core monomers, so
+    // a later monomer with the same symbol overrides an earlier one
+    for (auto& monomer : getMonomersByPolymerType(polymer_type)) {
+        if (!monomer.symbol) {
+            continue;
+        }
+        auto [it, inserted] =
+            positions.try_emplace(*monomer.symbol, active_monomers.size());
+        if (inserted) {
+            active_monomers.push_back(std::move(monomer));
+        } else {
+            active_monomers[it->second] = std::move(monomer);
+        }
+    }
+    return active_monomers;
 }
 
 std::vector<MonomerInfo> MonomerDatabase::getCustomMonomers() const

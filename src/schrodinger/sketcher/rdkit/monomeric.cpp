@@ -27,10 +27,9 @@
 #include <rdkit/GraphMol/RWMol.h>
 
 #include "schrodinger/rdkit_extensions/convert.h"
-#include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/helm.h"
+#include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
-#include "schrodinger/rdkit_extensions/rgroup.h"
 #include "schrodinger/sketcher/molviewer/monomer_constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 
@@ -192,19 +191,6 @@ std::string ap_model_name_for(int ap_num)
     return fmt::format("R{}", ap_num);
 }
 
-/**
- * Clear any properties on the specified atom that are used to mark it as an
- * attachment point
- */
-static void clear_attachment_point_properties(RDKit::Atom& atom)
-{
-    atom.clearProp(RDKit::common_properties::molAtomMapNumber);
-
-    if (rdkit_extensions::get_attachment_point_num_from_atom_label(atom)) {
-        atom.clearProp(RDKit::common_properties::atomLabel);
-    }
-}
-
 std::vector<int> get_missing_required_attachment_points(
     const RDKit::ROMol& atomistic_mol,
     std::vector<int> required_attachment_points)
@@ -231,35 +217,8 @@ std::string normalize_smiles_attachment_points(const std::string& smiles)
     auto mol = rdkit_extensions::to_rdkit(
         smiles, rdkit_extensions::Format::EXTENDED_SMILES);
 
-    // Adding atoms invalidates atom iterators, so only visit atoms from the
-    // input molecule by index.
-    const auto input_atom_count = mol->getNumAtoms();
-    for (auto atom_idx = 0u; atom_idx < input_atom_count; ++atom_idx) {
-        auto* atom = mol->getAtomWithIdx(atom_idx);
-        const auto attachment_point_num =
-            rdkit_extensions::get_attachment_point_num(*atom);
-        if (!attachment_point_num) {
-            continue;
-        }
-
-        auto dummy = rdkit_extensions::make_new_r_group(*attachment_point_num);
-        // Atom-map numbers mark leaving atoms in database monomer SMILES,
-        // including heavy atoms such as the C-terminal oxygen of a peptide.
-        // Replace the leaving atom so the dummy bonds directly to the core.
-        if (atom->getAtomMapNum() > 0 || atom->getAtomicNum() <= 1) {
-            mol->replaceAtom(atom_idx, dummy.get());
-            continue;
-        }
-
-        clear_attachment_point_properties(*atom);
-        if (atom->getNumExplicitHs() > 0) {
-            atom->setNumExplicitHs(atom->getNumExplicitHs() - 1);
-        }
-        const auto dummy_idx = mol->addAtom(dummy.get());
-        mol->addBond(atom_idx, dummy_idx, RDKit::Bond::SINGLE);
-    }
-
-    mol->updatePropertyCache(false);
+    rdkit_extensions::replace_leaving_groups_with_attachment_point_dummies(
+        *mol);
     return rdkit_extensions::to_string(
         *mol, rdkit_extensions::Format::EXTENDED_SMILES);
 }

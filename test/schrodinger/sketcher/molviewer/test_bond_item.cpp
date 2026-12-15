@@ -371,5 +371,36 @@ BOOST_AUTO_TEST_CASE(test_chiral_atom_no_bond_annotation)
     scene->render(&painter);
 }
 
+/**
+ * Make sure that the highlighting for stereo labels doesn't cover the middle
+ * of the bond between two stereocenters (SKETCH-2931).
+ */
+BOOST_AUTO_TEST_CASE(test_bond_between_stereocenters_is_clickable)
+{
+    auto scene = TestScene::getScene();
+    import_mol_text(scene->m_mol_model,
+                    "CC[C@@H](Cl)[C@@H](C)F |(5.19615,0,;3.89711,0.75,;2.59808,"
+                    "0,;2.59808,-1.5,;1.29904,0.75,;0,0,;1.29904,2.25,),wU:2.2,"
+                    "4.4,a:2,4|");
+    const auto* mol = scene->m_mol_model->getMol();
+    const auto* bond = mol->getBondBetweenAtoms(2, 4);
+    BOOST_REQUIRE(bond != nullptr);
+    const auto* bond_item = scene->m_bond_to_bond_item.at(bond);
+    const QLineF line(
+        scene->m_atom_to_atom_item.at(bond->getBeginAtom())->scenePos(),
+        scene->m_atom_to_atom_item.at(bond->getEndAtom())->scenePos());
+    // the midpoint of the bond, as well as some of the bond on either side of
+    // it, should be clickable
+    const qreal clickable_half_length = 4.0;
+    for (qreal offset : {-clickable_half_length, 0.0, clickable_half_length}) {
+        BOOST_TEST_CONTEXT(offset)
+        {
+            const auto pos = line.pointAt(0.5 + offset / line.length());
+            BOOST_TEST(scene->getTopInteractiveItemAt(
+                           pos, InteractiveItemFlag::ALL) == bond_item);
+        }
+    }
+}
+
 } // namespace sketcher
 } // namespace schrodinger

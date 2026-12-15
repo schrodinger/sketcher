@@ -8,7 +8,9 @@
 
 #include <array>
 #include <cstddef>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -204,6 +206,11 @@ class SKETCHER_API MonomerDatabaseFilter
      * @param specific The natural analog symbol to match. Only used if
      * `analog` is SPECIFIC.
      * @pre isNaturalAnalogApplicable()
+     * @pre If `analog` is SPECIFIC, `specific` is one of
+     * getNaturalAnalogChoices()
+     *
+     * If a precondition isn't met, this asserts in debug builds and leaves the
+     * filter unchanged in release builds.
      */
     void setNaturalAnalog(NaturalAnalogFilter analog,
                           std::string specific = {});
@@ -227,7 +234,12 @@ class SKETCHER_API MonomerDatabaseFilter
 
     /**
      * @return the effective natural analog symbol to match, or an empty string
-     * unless getNaturalAnalog() is SPECIFIC
+     * unless getNaturalAnalog() is SPECIFIC. When getNaturalAnalog() is
+     * SPECIFIC, this is always one of getNaturalAnalogChoices(), since
+     * setNaturalAnalog() only accepts those choices, the choices only depend
+     * on the polymer type that the natural analog applies to, and
+     * setPolymerTypes() forgets the natural analog when it applies again for
+     * a different polymer type than the one it was chosen for.
      */
     const std::string& getSpecificNaturalAnalog() const;
 
@@ -278,10 +290,13 @@ class SKETCHER_API MonomerDatabaseFilter
     bool isFiltering() const;
 
     /**
-     * @return a description of the monomers that this filter shows, e.g.
-     * "Peptide, backbone, Cys analogs"
+     * Describe the monomers that this filter shows
+     * @param include_polymer_types Whether to describe the polymer types. If
+     * false, the description omits them, e.g. "Backbone, Cys analogs". This is
+     * useful when the polymer type is clear from context.
+     * @return the description, e.g. "Peptide, backbone, Cys analogs"
      */
-    std::string getDescription() const;
+    std::string getDescription(bool include_polymer_types = true) const;
 
     /**
      * @return whether the given monomer passes this filter
@@ -312,6 +327,57 @@ class SKETCHER_API MonomerDatabaseFilter
     MonomerDbPolymerType m_natural_analog_polymer_type =
         MonomerDbPolymerType::NONE;
 };
+
+/**
+ * @return a filter for exactly one polymer type with the given natural analog
+ * and monomer type ANY.
+ *
+ * @param polymer_type PEPTIDE or NUCLEIC_ACID
+ * @param analog The natural analog filter
+ * @param specific The natural analog if `analog` is SPECIFIC. It must be one
+ * of the filter's natural analog choices.
+ *
+ * @note This function is used to create filters for the monomer database
+ * buttons in the long-press monomer popups. Clicking on one of these buttons
+ * opens the Monomer Database popup with the relevant filter preloaded.
+ * Additionally, these monomer database buttons are only displayed if the
+ * relevant filter returns any matching natural analogs.
+ */
+SKETCHER_API MonomerDatabaseFilter make_natural_analog_filter(
+    MonomerDbPolymerType polymer_type, NaturalAnalogFilter analog,
+    const std::string& specific = {});
+
+/**
+ * A polymer type (PEPTIDE or NUCLEIC_ACID) and a natural analog symbol for
+ * that polymer type
+ */
+using PolymerTypeAndNaturalAnalog =
+    std::pair<MonomerDbPolymerType, std::string>;
+
+/**
+ * Monomer symbols grouped by their polymer type and natural analog
+ */
+using SymbolsByNaturalAnalog =
+    std::map<PolymerTypeAndNaturalAnalog, std::set<std::string>>;
+
+/**
+ * Group the symbols of the given monomers by natural analog in a single pass,
+ * so that many natural analog filters can be checked against a long list of
+ * monomers without scanning the list once per filter.
+ *
+ * The result has a {polymer_type, analog} key if and only if
+ * make_natural_analog_filter(polymer_type, NaturalAnalogFilter::SPECIFIC,
+ * analog) matches at least one of the monomers, and that key's value holds the
+ * symbols of the matching monomers. Monomers with no natural analog (see
+ * has_no_natural_analog()), which includes all CHEM monomers, and monomers with
+ * a missing or invalid polymer type contribute nothing.
+ * @param monomers The monomers to check, e.g. from
+ * get_monomer_database_table_monomers()
+ * @return the symbols of the monomers that have a natural analog, keyed by
+ * polymer type and natural analog
+ */
+SKETCHER_API SymbolsByNaturalAnalog get_symbols_by_natural_analog(
+    const std::vector<rdkit_extensions::MonomerInfo>& monomers);
 
 /**
  * @return the polymer type flag (PEPTIDE, NUCLEIC_ACID or CHEM) for the given
@@ -351,14 +417,23 @@ SKETCHER_API std::string
 get_natural_analog_display_text(const rdkit_extensions::MonomerInfo& info);
 
 /**
- * Build the source list for the Monomer Database table: every custom monomer,
- * plus every core monomer with no natural analog (see has_no_natural_analog)
- * unless a custom monomer has the same symbol and polymer type.
+ * @return whether the given monomer is native, i.e. it's the standard monomer
+ * of a side bar button, such as alanine (A) or phosphate (P).  Note that both
+ * ribose (R) and deoxyribose (dR) are considered native.
+ */
+SKETCHER_API bool is_native_monomer(const rdkit_extensions::MonomerInfo& info);
+
+/**
+ * Build the source list for the Monomer Database table, which includes
+ *   - every core monomer that isn't native: both core monomers with no natural
+ *     analog (e.g. capping groups) and non-native analogs such as dA
+ *   - every custom monomer except those that shadow a native core monomer (i.e
+ *     has the same symbol and polymer type)
  * @param custom_monomers The custom monomers, e.g. from
  * MonomerDatabase::getCustomMonomers()
  * @param core_monomers The core monomers, e.g. from
  * MonomerDatabase::getCoreMonomers()
- * @return the custom monomers in their original order, followed by the
+ * @return the included custom monomers in their original order, followed by the
  * included core monomers in their original order
  */
 SKETCHER_API std::vector<rdkit_extensions::MonomerInfo>

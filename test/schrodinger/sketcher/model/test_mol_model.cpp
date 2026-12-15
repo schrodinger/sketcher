@@ -1177,7 +1177,8 @@ BOOST_AUTO_TEST_CASE(test_addMol_attachment_points)
  */
 BOOST_AUTO_TEST_CASE(test_add_no_size_limit)
 {
-    const unsigned int num_atoms = 1000;
+    // Large enough to exceed the former 200 atom import limit
+    const unsigned int num_atoms = 450;
     QUndoStack undo_stack;
     TestMolModel model(&undo_stack);
 

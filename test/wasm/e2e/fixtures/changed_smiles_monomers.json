@@ -1,0 +1,13 @@
+[
+    {
+        "symbol": "Aib",
+        "polymer_type": "PEPTIDE",
+        "natural_analog": "X",
+        "smiles": "CCC(C)(N[H:1])C(=O)[OH:2]",
+        "core_smiles": "CCC(C)(N)C(=O)O",
+        "name": "Aminoisobutyric acid",
+        "monomer_type": "Backbone",
+        "author": "Test",
+        "pdbcode": ""
+    }
+]

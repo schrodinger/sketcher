@@ -81,12 +81,28 @@ static QString chain_type_display_name(const ChainType chain_type)
     }
 }
 
+/**
+ * @return the closest SketcherWidget that is either the specified widget or one
+ * of its ancestors, or nullptr if there is no such SketcherWidget
+ */
+static SketcherWidget* find_sketcher_widget_ancestor(QWidget* widget)
+{
+    for (; widget != nullptr; widget = widget->parentWidget()) {
+        if (auto* sketcher_widget = qobject_cast<SketcherWidget*>(widget)) {
+            return sketcher_widget;
+        }
+    }
+    return nullptr;
+}
+
 CustomMonomerDialog::CustomMonomerDialog(const ChainType chain_type,
                                          const bool existing_monomer,
                                          QWidget* parent) :
     ResizableModalDialog(parent),
     m_chain_type(chain_type)
 {
+    // haze the Sketcher that this dialog is blocking
+    setHazedWidget(find_sketcher_widget_ancestor(parent));
     ui.reset(new Ui::CustomMonomerDialog());
     setupDialogUI(*ui);
     ui->button_bar->installEventFilter(this);

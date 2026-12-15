@@ -251,9 +251,7 @@ std::ostream& operator<<(std::ostream& os, const AbstractAtomProperties& props)
     if (!props.isQuery()) {
         auto* atom_props = static_cast<const AtomProperties*>(&props);
         os << "AtomProperties:\n"
-           << "\tElement: "
-           << atomic_number_to_symbol(static_cast<int>(atom_props->element))
-           << "\n"
+           << "\tElement: " << element_to_symbol(atom_props->element) << "\n"
            << "\tIsotope: " << output_optional(atom_props->isotope) << "\n"
            << "\tCharge: " << atom_props->charge << "\n"
            << "\tUnpaired electrons: " << atom_props->unpaired_electrons
@@ -262,14 +260,8 @@ std::ostream& operator<<(std::ostream& os, const AbstractAtomProperties& props)
         auto* query_props = static_cast<const AtomQueryProperties*>(&props);
 
         // convert the allowed list (or disallowed list) into a string
-        std::string element_list_text;
-        for (auto cur_elem : query_props->allowed_list) {
-            if (cur_elem != query_props->allowed_list.front()) {
-                element_list_text.append(", ");
-            }
-            auto symbol = atomic_number_to_symbol(static_cast<int>(cur_elem));
-            element_list_text.append(symbol);
-        }
+        auto element_list_text =
+            join_element_symbols(query_props->allowed_list, ", ");
         if (element_list_text.empty()) {
             element_list_text = "Empty";
         }
@@ -277,9 +269,7 @@ std::ostream& operator<<(std::ostream& os, const AbstractAtomProperties& props)
         os << "AtomQueryProperties:\n"
            << "\tQuery type: " << static_cast<int>(query_props->query_type)
            << "\n"
-           << "\tElement: "
-           << atomic_number_to_symbol(static_cast<int>(query_props->element))
-           << "\n"
+           << "\tElement: " << element_to_symbol(query_props->element) << "\n"
            << "\tElement list: " << element_list_text << "\n"
            << "\tIsotope: " << output_optional(query_props->isotope) << "\n"
            << "\tCharge: " << output_optional(query_props->charge) << "\n"
@@ -940,20 +930,31 @@ QString get_label_from_atom_query(AtomQuery query)
     return "*";
 }
 
+std::string element_to_symbol(const Element element)
+{
+    return atomic_number_to_symbol(static_cast<unsigned int>(element));
+}
+
+std::string join_element_symbols(const std::vector<Element>& elements,
+                                 const std::string& separator)
+{
+    std::vector<std::string> atomic_symbols;
+    atomic_symbols.reserve(elements.size());
+    std::transform(elements.begin(), elements.end(),
+                   std::back_inserter(atomic_symbols), element_to_symbol);
+    return boost::algorithm::join(atomic_symbols, separator);
+}
+
 QString get_atomic_symbol_from_element(Element element)
 {
-    auto symbol = atomic_number_to_symbol(static_cast<unsigned int>(element));
-    return QString::fromStdString(symbol);
+    return QString::fromStdString(element_to_symbol(element));
 }
 
 QString join_all_atomic_symbols(std::vector<Element> elements,
                                 QString separator)
 {
-    QStringList atomic_symbols;
-    std::transform(elements.begin(), elements.end(),
-                   std::back_inserter(atomic_symbols),
-                   get_atomic_symbol_from_element);
-    return atomic_symbols.join(separator);
+    return QString::fromStdString(
+        join_element_symbols(elements, separator.toStdString()));
 }
 
 /**
