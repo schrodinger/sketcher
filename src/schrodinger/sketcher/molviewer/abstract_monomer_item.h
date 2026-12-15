@@ -26,7 +26,8 @@ namespace schrodinger
 namespace rdkit_extensions
 {
 enum class ChainType;
-}
+struct MonomerInfo;
+} // namespace rdkit_extensions
 
 namespace sketcher
 {
@@ -47,6 +48,16 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
                         QGraphicsItem* parent = nullptr);
 
     void updateCachedData() override;
+
+    /**
+     * Ensure that this monomer's tool tip has been set.
+     *
+     * After an updateCachedData() call, QGraphicsItem::toolTip() will be empty
+     * until this method is called, as tool tips are populated on demand (see
+     * Scene::helpEvent).  This avoids any delays from rendering all tool tips
+     * immediately following every update
+     */
+    void ensureToolTipPopulated();
 
     /**
      * Replace the monomer-specific colors with the given colors.
@@ -95,6 +106,15 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
     // text (i.e. what we should pass to the QPainter in order to center the
     // main label)
     QPointF m_main_label_left_baseline;
+    // Whether the tool tip has been set since the last call to
+    // updateCachedData()
+    bool m_tool_tip_populated = false;
+
+    /**
+     * @return a newly generated tool tip for this monomer. See
+     * ensureToolTipPopulated().
+     */
+    QString generateToolTip() const;
 
     /**
      * @return the number scaled the same as the current font setting. For
@@ -109,6 +129,24 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
      */
     void setMainLabelText(const std::string& text);
 };
+
+/**
+ * @return whether a monomer should show a Monomer DB tool tip (i.e. an image of
+ * its structure along with its symbol, name and natural analog). This is true
+ * for any non-native monomer.
+ * @param info the monomer's Monomer DB entry, as returned by
+ * MonomerDatabase::getMonomerInfo
+ */
+SKETCHER_API bool
+should_show_monomer_db_tool_tip(const rdkit_extensions::MonomerInfo& info);
+
+/**
+ * @return the text to display below the structure image in a Monomer DB tool
+ * tip, e.g. "dA: D-Alanine (A analog)". The text isn't HTML-escaped.
+ * @param info the monomer's Monomer DB entry
+ */
+SKETCHER_API QString
+get_monomer_db_tool_tip_text(const rdkit_extensions::MonomerInfo& info);
 
 /**
  * Return the residue name of the given monomer
