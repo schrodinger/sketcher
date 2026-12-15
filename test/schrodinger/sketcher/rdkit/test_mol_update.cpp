@@ -813,6 +813,72 @@ BOOST_DATA_TEST_CASE(test_atropisomer_next_to_stereo_double_bond,
 }
 
 /**
+ * Wedging or dashing the bond between a double bond and its only heavy atom
+ * substituent on one end must not remove the double bond's E/Z
+ * stereochemistry, even when the molecule also has an atropisomer. All wedges
+ * and dashes are restored before assignStereochemistry() is called so that it
+ * can redetect the atropisomer, so this makes sure that the double bond
+ * stereochemistry isn't then lost. This applies regardless of which end of the
+ * bond the wedge or dash starts at.
+ */
+BOOST_DATA_TEST_CASE(test_wedged_double_bond_substituent_with_atropisomer,
+                     bdata::make({RDKit::Bond::BondDir::BEGINWEDGE,
+                                  RDKit::Bond::BondDir::BEGINDASH}) *
+                         bdata::make({true, false}),
+                     bond_dir, wedge_starts_at_double_bond)
+{
+    auto mol =
+        rdkit_extensions::to_rdkit(ATROPISOMER_NEXT_TO_DOUBLE_BOND,
+                                   rdkit_extensions::Format::MDL_MOLV3000);
+    // Remove the methyl group from atom 6 of the double bond, which leaves atom
+    // 5 as that end's only heavy atom substituent. No other atom indices that
+    // this test uses are affected.
+    mol->removeAtom(13u);
+    prepare_mol(*mol);
+    update_molecule_on_change(*mol);
+
+    const unsigned int double_bond_atom_idx = 6;
+    const unsigned int substituent_atom_idx = 5;
+    auto double_bond = mol->getBondBetweenAtoms(double_bond_atom_idx, 7);
+    auto exp_double_bond_stereo = double_bond->getStereo();
+    BOOST_REQUIRE(
+        (exp_double_bond_stereo == RDKit::Bond::BondStereo::STEREOCIS ||
+         exp_double_bond_stereo == RDKit::Bond::BondStereo::STEREOTRANS));
+    auto atrop_bond = mol->getBondBetweenAtoms(7, 8);
+    auto exp_atrop_stereo = atrop_bond->getStereo();
+    BOOST_REQUIRE(
+        (exp_atrop_stereo == RDKit::Bond::BondStereo::STEREOATROPCW ||
+         exp_atrop_stereo == RDKit::Bond::BondStereo::STEREOATROPCCW));
+    auto atrop_wedge_bond = mol->getBondBetweenAtoms(8, 3);
+    BOOST_REQUIRE(atrop_wedge_bond->getBondDir() ==
+                  RDKit::Bond::BondDir::BEGINWEDGE);
+
+    auto [begin_idx, end_idx] =
+        wedge_starts_at_double_bond
+            ? std::pair{double_bond_atom_idx, substituent_atom_idx}
+            : std::pair{substituent_atom_idx, double_bond_atom_idx};
+    replace_with_single_bond(*mol, begin_idx, end_idx, bond_dir);
+
+    // check the stereochemistry, then make sure that none of it changes on a
+    // further update
+    for (bool updated_again : {false, true}) {
+        BOOST_TEST_CONTEXT("updated again: " << updated_again)
+        {
+            if (updated_again) {
+                update_molecule_on_change(*mol);
+            }
+            BOOST_TEST(double_bond->getStereo() == exp_double_bond_stereo);
+            BOOST_TEST(atrop_bond->getStereo() == exp_atrop_stereo);
+            BOOST_TEST(atrop_wedge_bond->getBondDir() ==
+                       RDKit::Bond::BondDir::BEGINWEDGE);
+            auto wedge_bond = mol->getBondBetweenAtoms(begin_idx, end_idx);
+            BOOST_TEST(wedge_bond->getBondDir() == bond_dir);
+            BOOST_TEST(wedge_bond->getBeginAtomIdx() == begin_idx);
+        }
+    }
+}
+
+/**
  * get_prepared_mol_from_smiles() keeps a monomer SMILES as-is, including its
  * capping atoms and their atom-map numbers, and gives it 2D coordinates. It
  * returns nullptr rather than throwing for SMILES it can't parse.
