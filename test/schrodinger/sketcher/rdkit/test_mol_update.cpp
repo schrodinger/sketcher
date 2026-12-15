@@ -716,17 +716,22 @@ M  END
 )";
 
 /**
- * Wedges that define an atropisomer, but that aren't next to a double bond with
- * possible E/Z stereochemistry, must still be used to detect the atropisomer.
- * (RDKit's assignStereochemistry() drops the atropisomer stereochemistry in
- * this molecule if the wedge isn't present when it's called.)
+ * Preserve both the atropisomer and the double bond stereo, including when
+ * the wedge defining the atropisomer is itself next to the double bond.
  */
-BOOST_AUTO_TEST_CASE(test_atropisomer_next_to_stereo_double_bond)
+BOOST_DATA_TEST_CASE(test_atropisomer_next_to_stereo_double_bond,
+                     bdata::make({false, true}), wedge_next_to_double_bond)
 {
     auto mol =
         rdkit_extensions::to_rdkit(ATROPISOMER_NEXT_TO_DOUBLE_BOND,
                                    rdkit_extensions::Format::MDL_MOLV3000);
     prepare_mol(*mol);
+    auto wedge_bond = mol->getBondBetweenAtoms(8, 3);
+    if (wedge_next_to_double_bond) {
+        wedge_bond->setBondDir(RDKit::Bond::BondDir::NONE);
+        wedge_bond = mol->getBondBetweenAtoms(7, 10);
+        wedge_bond->setBondDir(RDKit::Bond::BondDir::BEGINWEDGE);
+    }
     update_molecule_on_change(*mol);
 
     auto atrop_bond = mol->getBondBetweenAtoms(7, 8);
@@ -737,8 +742,7 @@ BOOST_AUTO_TEST_CASE(test_atropisomer_next_to_stereo_double_bond)
     BOOST_TEST(
         (double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOCIS ||
          double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOTRANS));
-    BOOST_TEST(mol->getBondBetweenAtoms(8, 3)->getBondDir() ==
-               RDKit::Bond::BondDir::BEGINWEDGE);
+    BOOST_TEST(wedge_bond->getBondDir() == RDKit::Bond::BondDir::BEGINWEDGE);
 }
 
 /**
