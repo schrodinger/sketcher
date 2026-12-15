@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <boost/shared_ptr.hpp>
+#include <boost/signals2/connection.hpp>
 #include <QSet>
 #include <QWidget>
 #include <rdkit/Geometry/point.h>
@@ -406,6 +407,12 @@ class SKETCHER_API SketcherWidget : public QWidget
     MolModel* m_mol_model = nullptr;
     SketcherModel* m_sketcher_model = nullptr;
     Scene* m_scene = nullptr;
+
+    /**
+     * Connection to the monomer database change notifications. Declared after
+     * the models so that it disconnects before they're destroyed.
+     */
+    boost::signals2::scoped_connection m_database_connection;
 
     /**
      * Context menus

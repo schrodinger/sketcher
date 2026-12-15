@@ -94,6 +94,15 @@ Scene::Scene(MolModel* mol_model, SketcherModel* sketcher_model,
             &SketcherModel::selectionChanged);
 
     connect(m_mol_model, &MolModel::modelChanged, this, &Scene::updateItems);
+    // redraw the scene whenever the monomer database changes, even if MolModel
+    // doesn't emit a signal (which it will if the database change affected the
+    // structure itself). It's possible for a database change to modify only the
+    // natural analog of one of our monomers, in which case the structure
+    // wouldn't change, but we would still need to redraw the affected
+    // monomer(s) so that they're drawn with the newly appropriate background
+    // color.
+    connect(m_mol_model, &MolModel::monomerDefinitionsChanged, this,
+            [this]() { updateItems(WhatChanged::MOLECULE); });
 
     connect(m_mol_model, &MolModel::coordinatesChanged, this,
             &Scene::moveInteractiveItems);

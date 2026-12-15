@@ -74,6 +74,20 @@ const std::string PEPTIDE_R3_NAME_S = "S";
 const std::string PEPTIDE_R3_NAME_X = "X";
 
 /**
+ * A new identity for a single monomer
+ */
+struct MonomerReplacement {
+    /// The index of the monomer to change
+    unsigned int atom_idx;
+    /// The HELM symbol or inline SMILES to mutate the monomer to
+    std::string helm_symbol;
+    /// Whether helm_symbol is an inline SMILES
+    bool is_smiles;
+
+    bool operator==(const MonomerReplacement&) const = default;
+};
+
+/**
  * Validate the monomers in a monomeric molecule.
  * @throw std::runtime_error if a monomer is missing from the database (other
  * than peptide X and nucleic acid N, which represent unknown monomers) or its
@@ -541,6 +555,17 @@ ensure_distinct_chain_names(RDKit::ROMol& mol_to_change,
  * @return whether the given bond represents a monomeric hydrogen bond
  */
 SKETCHER_API bool is_hydrogen_bond(const RDKit::Bond* const bond);
+
+/**
+ * Apply the given replacements to the molecule (see
+ * rdkit_extensions::mutateMonomer)
+ *
+ * @param monomer_mol The molecule to modify in place
+ * @param replacements The replacements to apply
+ */
+SKETCHER_API void
+apply_monomer_replacements(RDKit::ROMol& monomer_mol,
+                           const std::vector<MonomerReplacement>& replacements);
 
 } // namespace sketcher
 } // namespace schrodinger
