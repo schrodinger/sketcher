@@ -259,8 +259,11 @@ void add_to_mol_model(MolModel& mol_model, const RDKit::ChemicalReaction& rxn,
 void add_to_mol_model(MolModel& mol_model, const std::string& text,
                       const RenderOptions& opts)
 {
+    // Images show inline SMILES monomers exactly as given, without replacing
+    // them with equivalent monomer database monomers
     auto mol_or_reaction = convert_text_to_mol_or_reaction(
-        text, rdkit_extensions::Format::AUTO_DETECT);
+        text, rdkit_extensions::Format::AUTO_DETECT,
+        /*replace_smiles_monomers=*/false);
     if (auto* mol =
             std::get_if<boost::shared_ptr<RDKit::RWMol>>(&mol_or_reaction)) {
         generate_linear_peptide_coords_if_needed(**mol, opts);

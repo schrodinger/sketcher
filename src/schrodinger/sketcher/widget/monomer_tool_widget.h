@@ -156,7 +156,11 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void onAminoAcidClicked(QAbstractButton* button);
 
     /**
-     * Respond the the user clicking OK in the custom monomer dialog
+     * Respond to the user clicking OK in the custom monomer dialog. If the
+     * sketched structure matches a database monomer, that monomer is activated
+     * (either via the side bar button for that monomer, if such a button or via
+     * the database monomer button). Otherwise, the structure is activated as a
+     * SMILES monomer.
      * @param smiles A SMILES string representing the sketched monomer
      * @param monomer_type The monomer type that the user selected in the dialog
      */
@@ -183,14 +187,16 @@ class SKETCHER_API MonomerToolWidget : public AbstractDrawToolWidget
     void onMonomerDbLastUsedButtonClicked();
 
     /**
-     * Respond to the user choosing a monomer from the Monomer Database popup.
-     * A monomer that's listed in a standard monomer button's long-press popup,
-     * such as dA, is activated through that button (see
+     * Activate the tool that draws the given database monomer, or use the
+     * monomer to mutate the canvas selection. This is used when the user
+     * chooses a monomer from the Monomer Database popup, and when the user
+     * sketches a structure in the custom monomer dialog that matches a
+     * database monomer. A monomer that's listed in a standard monomer button's
+     * long-press popup, such as A or dA, is activated through that button (see
      * activatePopupMonomer()). Any other monomer is activated as a database
      * monomer (see activateMonomerDbMonomer()).
      */
-    void
-    onMonomerDatabaseMonomerChosen(const rdkit_extensions::MonomerID& monomer);
+    void activateMonomerTool(const rdkit_extensions::MonomerID& monomer);
 
     /**
      * @return The Monomer Database popup, which is created the first time

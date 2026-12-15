@@ -1,13 +1,18 @@
 #define BOOST_TEST_MODULE sketcher_widget_monomeric_test
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include <QAbstractButton>
+#include <QCursor>
 #include <QDialogButtonBox>
 #include <QKeyEvent>
+#include <QAction>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QString>
@@ -23,13 +28,17 @@
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
 #include "schrodinger/sketcher/dialog/custom_monomer_dialog.h"
 #include "schrodinger/sketcher/dialog/message_box_dialog.h"
+#include "schrodinger/sketcher/dialog/paste_in_text_dialog.h"
 #include "schrodinger/sketcher/menu/cut_copy_action_manager.h"
 #include "schrodinger/sketcher/menu/monomer_context_menu.h"
+#include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/monomer_utils.h"
 #include "schrodinger/sketcher/rdkit/monomeric.h"
 #include "schrodinger/sketcher/sketcher_widget.h"
 #include "schrodinger/sketcher/ui/ui_sketcher_widget.h"
 #include "schrodinger/sketcher/widget/monomer_tool_widget.h"
+#include "schrodinger/sketcher/widget/sketcher_top_bar.h"
+#include "custom_monomer_test_helpers.h"
 #include "monomer_database_test_helpers.h"
 #include "sketcher_widget_test_fixture.h"
 #include "test_common.h"
@@ -44,6 +53,18 @@ using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::Format;
 
 BOOST_TEST_DONT_PRINT_LOG_VALUE(ChainType)
+BOOST_TEST_DONT_PRINT_LOG_VALUE(Format)
+
+namespace schrodinger
+{
+namespace sketcher
+{
+MAKE_ENUM_LOGGABLE(AminoAcidTool)
+MAKE_ENUM_LOGGABLE(MonomerToolType)
+MAKE_ENUM_LOGGABLE(NucleicAcidTool)
+MAKE_ENUM_LOGGABLE(StdNucleobase)
+} // namespace sketcher
+} // namespace schrodinger
 
 BOOST_GLOBAL_FIXTURE(TestWidgetFixture);
 
@@ -52,6 +73,21 @@ static void send_key_press(TestSketcherWidget& sk, Qt::Key key,
 {
     QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
     QCoreApplication::sendEvent(&sk, &event);
+    QCoreApplication::processEvents();
+}
+
+/**
+ * Move the cursor over the specified atom (i.e. monomer) so that it is the
+ * hovered item for keyboard shortcuts.
+ */
+static void hover_over_atom(TestSketcherWidget& sk, unsigned int atom_idx)
+{
+    const auto* mol = sk.m_mol_model->getMol();
+    auto scene_pos = to_scene_xy(mol->getConformer().getAtomPos(atom_idx));
+    auto* view = sk.m_ui->view;
+    view->centerOn(scene_pos);
+    QCoreApplication::processEvents();
+    QCursor::setPos(view->mapToGlobal(view->mapFromScene(scene_pos)));
     QCoreApplication::processEvents();
 }
 
@@ -81,6 +117,19 @@ static void set_nucleic_acid_tool(TestSketcherWidget& sk, NucleicAcidTool tool)
          {ModelKey::NUCLEIC_ACID_TOOL, QVariant::fromValue(tool)},
          {ModelKey::NUCLEIC_ACID_SYMBOL,
           QVariant::fromValue(NucleicAcidMutation{tool, ""})}});
+    QCoreApplication::processEvents();
+}
+
+static void set_amino_acid_tool(TestSketcherWidget& sk, AminoAcidTool tool)
+{
+    sk.m_sketcher_model->setValues(
+        {{ModelKey::DRAW_TOOL, QVariant::fromValue(DrawTool::MONOMER)},
+         {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
+         {ModelKey::MONOMER_TOOL_TYPE,
+          QVariant::fromValue(MonomerToolType::AMINO_ACID)},
+         {ModelKey::AMINO_ACID_TOOL, QVariant::fromValue(tool)},
+         {ModelKey::AMINO_ACID_SYMBOL,
+          QString::fromStdString(AMINO_ACID_TOOL_TO_RES_NAME.at(tool))}});
     QCoreApplication::processEvents();
 }
 
@@ -797,7 +846,8 @@ BOOST_AUTO_TEST_CASE(test_pingMutateCustomMonomer)
  * Verify that an amino acid keyboard shortcut with a selection mutates the
  * selected peptide monomers. Tested with both the amino acid tools active on
  * the side bar and the nucleic acid tools active, since the keyboard shortcuts
- * should follow the selection.
+ * should follow the selection. The side bar should switch to the amino acid
+ * page (SKETCH-2846), but the active tool should not change.
  */
 BOOST_DATA_TEST_CASE(test_shortcutMutateMonomersPeptide,
                      boost::unit_test::data::make({false, true}), set_na_tool)
@@ -806,16 +856,31 @@ BOOST_DATA_TEST_CASE(test_shortcutMutateMonomersPeptide,
     sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
     if (set_na_tool) {
         set_nucleic_acid_tool(sk, NucleicAcidTool::N);
+    } else {
+        set_amino_acid_tool(sk, AminoAcidTool::ALA);
     }
     sk.addFromString("PEPTIDE1{A.G.L}$$$$V2.0");
     auto model = sk.m_mol_model;
+    auto* sketcher_model = sk.m_sketcher_model;
+    auto amino_acid_tool = sketcher_model->getAminoAcidTool();
+    auto nucleic_acid_tool = sketcher_model->getNucleicAcidTool();
 
     model->selectAll();
-    BOOST_TEST(sk.m_sketcher_model->hasActiveSelection());
+    BOOST_TEST(sketcher_model->hasActiveSelection());
+    auto draw_tool = sketcher_model->getDrawTool();
 
     send_key_press(sk, Qt::Key_C, "c");
 
     check_all_monomers_have_res_name(*model->getMol(), "C");
+    BOOST_TEST(sketcher_model->getMonomerToolType() ==
+               MonomerToolType::AMINO_ACID);
+    BOOST_TEST(sketcher_model->getDrawTool() == draw_tool);
+    BOOST_TEST(sketcher_model->getAminoAcidTool() == amino_acid_tool);
+    BOOST_TEST(sketcher_model->getNucleicAcidTool() == nucleic_acid_tool);
+
+    // a single undo reverts the mutation
+    sk.m_undo_stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{A.G.L}$$$$V2.0");
 }
 
 /**
@@ -845,7 +910,8 @@ BOOST_AUTO_TEST_CASE(test_pingMutateMonomersNucleicAcidBase)
  * Verify that a nucleic acid keyboard shortcut with a selection only mutates
  * bases, leaving sugars and phosphates unchanged. Tested with both the nucleic
  * acid tools active on the side bar and the amino acid tools active, since the
- * keyboard shortcuts should follow the selection.
+ * keyboard shortcuts should follow the selection. The side bar should switch to
+ * the nucleic acid page (SKETCH-2846), but the active tool should not change.
  */
 BOOST_DATA_TEST_CASE(test_shortcutMutateMonomersNucleicAcidBase,
                      boost::unit_test::data::make({true, false}), set_na_tool)
@@ -854,16 +920,118 @@ BOOST_DATA_TEST_CASE(test_shortcutMutateMonomersNucleicAcidBase,
     sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
     if (set_na_tool) {
         set_nucleic_acid_tool(sk, NucleicAcidTool::N);
+    } else {
+        set_amino_acid_tool(sk, AminoAcidTool::ALA);
     }
     sk.addFromString("RNA1{R(A)P.R(G)P}$$$$V2.0");
     auto model = sk.m_mol_model;
+    auto* sketcher_model = sk.m_sketcher_model;
+    auto amino_acid_tool = sketcher_model->getAminoAcidTool();
+    auto nucleic_acid_tool = sketcher_model->getNucleicAcidTool();
 
     model->selectAll();
-    BOOST_TEST(sk.m_sketcher_model->hasActiveSelection());
+    BOOST_TEST(sketcher_model->hasActiveSelection());
+    auto draw_tool = sketcher_model->getDrawTool();
 
     send_key_press(sk, Qt::Key_U, "u");
 
     check_nucleic_acid_base_mutation(*model->getMol(), "U");
+    BOOST_TEST(sketcher_model->getMonomerToolType() ==
+               MonomerToolType::NUCLEIC_ACID);
+    BOOST_TEST(sketcher_model->getDrawTool() == draw_tool);
+    BOOST_TEST(sketcher_model->getAminoAcidTool() == amino_acid_tool);
+    BOOST_TEST(sketcher_model->getNucleicAcidTool() == nucleic_acid_tool);
+}
+
+/**
+ * Verify that a keyboard shortcut while hovering over a monomer mutates that
+ * monomer and switches to the corresponding tool, including when the hovered
+ * monomer belongs on the side bar page that isn't currently shown, in which
+ * case the side bar switches pages (SKETCH-2846).
+ */
+BOOST_DATA_TEST_CASE(test_shortcutMutatesHoveredMonomer,
+                     boost::unit_test::data::make({false, true}), set_na_tool)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.show();
+    auto* sketcher_model = sk.m_sketcher_model;
+
+    // hover over an amino acid
+    if (set_na_tool) {
+        set_nucleic_acid_tool(sk, NucleicAcidTool::N);
+    } else {
+        set_amino_acid_tool(sk, AminoAcidTool::ALA);
+    }
+    sk.addFromString("PEPTIDE1{A}$$$$V2.0");
+    hover_over_atom(sk, 0);
+    send_key_press(sk, Qt::Key_C, "c");
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{C}$$$$V2.0");
+    BOOST_TEST(sketcher_model->getMonomerToolType() ==
+               MonomerToolType::AMINO_ACID);
+    BOOST_TEST(sketcher_model->getDrawTool() == DrawTool::MONOMER);
+    BOOST_TEST(sketcher_model->getAminoAcidTool() == AminoAcidTool::CYS);
+
+    // a single undo reverts the mutation
+    sk.m_undo_stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{A}$$$$V2.0");
+
+    // hover over a nucleic acid base
+    sk.clear();
+    if (set_na_tool) {
+        set_nucleic_acid_tool(sk, NucleicAcidTool::N);
+    } else {
+        set_amino_acid_tool(sk, AminoAcidTool::ALA);
+    }
+    sk.addFromString("RNA1{R(A)P}$$$$V2.0");
+    std::optional<unsigned int> base_idx;
+    for (const auto* atom : sk.m_mol_model->getMol()->atoms()) {
+        if (get_monomer_type(atom) == MonomerType::NA_BASE) {
+            base_idx = atom->getIdx();
+        }
+    }
+    BOOST_REQUIRE(base_idx.has_value());
+    hover_over_atom(sk, *base_idx);
+    send_key_press(sk, Qt::Key_U, "u");
+    BOOST_TEST(sk.getString(Format::HELM) == "RNA1{R(U)P}$$$$V2.0");
+    BOOST_TEST(sketcher_model->getMonomerToolType() ==
+               MonomerToolType::NUCLEIC_ACID);
+    BOOST_TEST(sketcher_model->getDrawTool() == DrawTool::MONOMER);
+    BOOST_TEST(sketcher_model->getNucleicAcidTool() == NucleicAcidTool::U);
+}
+
+/**
+ * Verify that a keyboard shortcut that doesn't apply to the hovered monomer's
+ * type (U while hovering over an amino acid with the nucleic acid tools active)
+ * ignores the hovered monomer and behaves as if the cursor were over empty
+ * space: with a monomer tool active, it switches to the U monomer tool, and
+ * with the RNA nucleotide tool active, it changes that tool's base to U.
+ */
+BOOST_DATA_TEST_CASE(test_shortcutIgnoresHoveredMonomerOfWrongType,
+                     boost::unit_test::data::make(
+                         {NucleicAcidTool::N, NucleicAcidTool::RNA_NUCLEOTIDE}),
+                     initial_tool)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.show();
+    auto* sketcher_model = sk.m_sketcher_model;
+    set_nucleic_acid_tool(sk, initial_tool);
+    sketcher_model->setValue(ModelKey::RNA_NUCLEOBASE, StdNucleobase::A);
+    sk.addFromString("PEPTIDE1{A}$$$$V2.0");
+    hover_over_atom(sk, 0);
+    send_key_press(sk, Qt::Key_U, "u");
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{A}$$$$V2.0");
+    BOOST_TEST(sketcher_model->getMonomerToolType() ==
+               MonomerToolType::NUCLEIC_ACID);
+    BOOST_TEST(sketcher_model->getDrawTool() == DrawTool::MONOMER);
+    if (initial_tool == NucleicAcidTool::RNA_NUCLEOTIDE) {
+        BOOST_TEST(sketcher_model->getNucleicAcidTool() ==
+                   NucleicAcidTool::RNA_NUCLEOTIDE);
+        BOOST_TEST(sketcher_model->getRNANucleobase() == StdNucleobase::U_OR_T);
+    } else {
+        BOOST_TEST(sketcher_model->getNucleicAcidTool() == NucleicAcidTool::U);
+    }
 }
 
 /**
@@ -1205,6 +1373,160 @@ BOOST_AUTO_TEST_CASE(test_edit_structure_dialog_preserves_peptide_connectivity)
     dialog->accept();
 
     BOOST_TEST(sk.getString(Format::SMILES) == original_smiles);
+    const auto* edited_middle = sk.m_mol_model->getMol()->getAtomWithIdx(1);
+    BOOST_TEST(edited_middle->getProp<std::string>(ATOM_LABEL) == "A");
+    BOOST_TEST(!edited_middle->getProp<bool>(SMILES_MONOMER));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+BOOST_AUTO_TEST_CASE(
+    test_custom_monomer_acceptance_mutates_selection_to_db_name)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.addFromString("PEPTIDE1{G.G}$$$$V2.0");
+    sk.m_mol_model->selectAll();
+    BOOST_REQUIRE(sk.m_sketcher_model->hasActiveSelection());
+    const auto undo_index = sk.m_undo_stack->index();
+    const auto draw_tool = sk.m_sketcher_model->getDrawTool();
+    auto* tools = sk.findChild<QWidget*>("monomeric_wdg");
+    BOOST_REQUIRE(tools != nullptr);
+    accept_custom_monomer(*tools, "[1*]N[C@@H](C)C(=O)[2*]",
+                          ChainType::PEPTIDE);
+    for (const auto* atom : sk.m_mol_model->getMol()->atoms()) {
+        BOOST_TEST(atom->getProp<std::string>(ATOM_LABEL) == "A");
+        BOOST_TEST(!atom->getProp<bool>(SMILES_MONOMER));
+    }
+    BOOST_TEST(sk.m_mol_model->getMol()->getNumBonds() == 1u);
+    BOOST_CHECK(sk.m_sketcher_model->getDrawTool() == draw_tool);
+    BOOST_TEST(sk.m_undo_stack->index() == undo_index + 1);
+    sk.m_undo_stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "PEPTIDE1{G.G}$$$$V2.0");
+}
+
+/**
+ * @return the ATOM_LABEL of every atom in the given molecule, in atom order
+ */
+static std::vector<std::string> get_atom_labels(const RDKit::ROMol& mol)
+{
+    std::vector<std::string> labels;
+    for (const auto* atom : mol.atoms()) {
+        labels.push_back(atom->getProp<std::string>(ATOM_LABEL));
+    }
+    return labels;
+}
+
+/**
+ * Accepting a custom RNA structure while a sugar, a base, and a phosphate are
+ * selected. Note that this test documents the existing behavior, which may
+ * change once nucleic acid SMILES monomers are categorized (which will be
+ * handled in a separate case):
+ *  - A structure without an equivalent database monomer goes through the
+ *    CUSTOM_MONOMER model key, which treats every RNA SMILES monomer as a base,
+ *    so only the selected base is mutated.
+ *  - A structure that matches a database monomer is activated as that monomer
+ *    (see MonomerToolWidget::activateMonomerTool), so only the selected
+ *    monomers of the matched monomer's type are mutated. For example, matching
+ *    dR mutates the sugar, not the base.
+ */
+BOOST_AUTO_TEST_CASE(test_custom_rna_monomer_acceptance_mutates_selection)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* tools = sk.findChild<QWidget*>("monomeric_wdg");
+    BOOST_REQUIRE(tools != nullptr);
+    const auto import_and_select_all = [&sk]() {
+        sk.clear();
+        sk.addFromString("RNA1{R(A)P}$$$$V2.0");
+        BOOST_REQUIRE(get_atom_labels(*sk.m_mol_model->getMol()) ==
+                      (std::vector<std::string>{"R", "A", "P"}));
+        sk.m_mol_model->selectAll();
+        BOOST_REQUIRE(sk.m_sketcher_model->hasActiveSelection());
+    };
+
+    // a structure that isn't in the monomer database only mutates the base
+    import_and_select_all();
+    const std::string custom_smiles = "[1*]c1ccccc1";
+    BOOST_REQUIRE(!schrodinger::rdkit_extensions::MonomerDatabase::instance()
+                       .findMonomerBySmiles(custom_smiles, ChainType::RNA)
+                       .has_value());
+    accept_custom_monomer(*tools, custom_smiles, ChainType::RNA);
+    const auto* mol = sk.m_mol_model->getMol();
+    BOOST_TEST(get_atom_labels(*mol) ==
+                   (std::vector<std::string>{"R", custom_smiles, "P"}),
+               boost::test_tools::per_element());
+    BOOST_TEST(!mol->getAtomWithIdx(0)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(mol->getAtomWithIdx(1)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(!mol->getAtomWithIdx(2)->getProp<bool>(SMILES_MONOMER));
+
+    // a structure that matches dR only mutates the sugar
+    import_and_select_all();
+    const auto dr_smiles =
+        schrodinger::rdkit_extensions::MonomerDatabase::instance()
+            .getMonomerSmiles("dR", ChainType::RNA);
+    BOOST_REQUIRE(dr_smiles.has_value());
+    accept_custom_monomer(*tools, *dr_smiles, ChainType::RNA);
+    mol = sk.m_mol_model->getMol();
+    BOOST_TEST(get_atom_labels(*mol) ==
+                   (std::vector<std::string>{"dR", "A", "P"}),
+               boost::test_tools::per_element());
+    for (const auto* atom : mol->atoms()) {
+        BOOST_TEST(!atom->getProp<bool>(SMILES_MONOMER));
+    }
+}
+
+/**
+ * Importing HELM with inline SMILES that are equivalent to a monomer from the
+ * monomer database shows that database monomer instead. Inline SMILES without
+ * an equivalent database monomer are kept as SMILES monomers.
+ */
+BOOST_DATA_TEST_CASE(test_import_helm_replaces_smiles_monomers_with_db_monomers,
+                     boost::unit_test::data::make({Format::HELM,
+                                                   Format::AUTO_DETECT}),
+                     format)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    sk.addFromString("PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G.[C(=O)["
+                     "C@H](C)N([*:1])C]}$$$$V2.0",
+                     format);
+    BOOST_TEST(sk.getString(Format::HELM) ==
+               "PEPTIDE1{A.G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
+    const auto* mol = sk.m_mol_model->getMol();
+    BOOST_TEST(!mol->getAtomWithIdx(0)->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(mol->getAtomWithIdx(2)->getProp<bool>(SMILES_MONOMER));
+}
+
+/**
+ * HELM pasted into the Paste in Text dialog is added to the canvas with inline
+ * SMILES monomers replaced by their equivalent database monomers
+ */
+BOOST_AUTO_TEST_CASE(
+    test_paste_in_text_dialog_replaces_smiles_monomers_with_db_monomers)
+{
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* top_bar = sk.findChild<SketcherTopBar*>();
+    BOOST_REQUIRE(top_bar != nullptr);
+    QAction* paste_in_text_action = nullptr;
+    for (auto* action : top_bar->findChildren<QAction*>()) {
+        if (action->text() == "Paste in Text...") {
+            paste_in_text_action = action;
+        }
+    }
+    BOOST_REQUIRE(paste_in_text_action != nullptr);
+    paste_in_text_action->trigger();
+    // the action is connected to the top bar using a queued connection
+    QCoreApplication::processEvents();
+    auto* dialog = top_bar->findChild<PasteInTextDialog*>();
+    BOOST_REQUIRE(dialog != nullptr);
+    auto* text_edit = dialog->findChild<QPlainTextEdit*>("structure_text_edit");
+    BOOST_REQUIRE(text_edit != nullptr);
+    text_edit->setPlainText("PEPTIDE1{[*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|].G."
+                            "[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
+    dialog->accept();
+    BOOST_TEST(sk.getString(Format::HELM) ==
+               "PEPTIDE1{A.G.[C(=O)[C@H](C)N([*:1])C]}$$$$V2.0");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
