@@ -8,8 +8,10 @@
 #include <vector>
 
 #include <QAbstractButton>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDialogButtonBox>
+#include <QGraphicsSceneHelpEvent>
 #include <QImage>
 #include <QPainter>
 #include <QKeyEvent>
@@ -1604,12 +1606,21 @@ BOOST_AUTO_TEST_CASE(test_monomer_database_update_updates_monomers)
     sk.addFromString(std::string(MONOMER_DATABASE_UPDATE_HELM), Format::HELM);
     const auto original_labels = get_atom_labels(*sk.m_mol_model->getMol());
     BOOST_REQUIRE_EQUAL(original_labels.size(), 8u);
-    auto tooltip = [&](unsigned int idx) {
+    auto has_smiles_tool_tip = [&](unsigned int idx) {
         const auto* atom = sk.m_mol_model->getMol()->getAtomWithIdx(idx);
-        return sk.m_scene->getGraphicsItemForAtom(atom)->toolTip();
+        const auto* item = sk.m_scene->getGraphicsItemForAtom(atom);
+        // The tool tip is generated lazily when it's first shown, so simulate
+        // a hover before reading it.
+        QGraphicsSceneHelpEvent event(QEvent::GraphicsSceneHelp);
+        event.setScenePos(item->scenePos());
+        QCoreApplication::sendEvent(sk.m_scene, &event);
+        // Only SMILES monomers have an image without accompanying text.
+        const auto tool_tip = item->toolTip();
+        return tool_tip.startsWith("<img") &&
+               tool_tip.contains("image/svg+xml");
     };
-    BOOST_TEST(tooltip(2).isEmpty());
-    BOOST_TEST(tooltip(4).contains("image/svg+xml"));
+    BOOST_TEST(!has_smiles_tool_tip(2));
+    BOOST_TEST(has_smiles_tool_tip(4));
     const auto undo_count = sk.m_undo_stack->count();
     BOOST_REQUIRE(undo_count > 0);
     QSignalSpy molecule_changed(&sk, &SketcherWidget::moleculeChanged);
@@ -1630,8 +1641,8 @@ BOOST_AUTO_TEST_CASE(test_monomer_database_update_updates_monomers)
     BOOST_TEST(molecule_changed.count() == 0);
 
     load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
-    BOOST_TEST(tooltip(2).contains("image/svg+xml"));
-    BOOST_TEST(tooltip(4).isEmpty());
+    BOOST_TEST(has_smiles_tool_tip(2));
+    BOOST_TEST(!has_smiles_tool_tip(4));
     const auto* mol = sk.m_mol_model->getMol();
     BOOST_TEST(
         get_atom_labels(*mol) ==
