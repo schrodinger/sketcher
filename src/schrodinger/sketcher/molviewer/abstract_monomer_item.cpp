@@ -14,6 +14,7 @@
 #include "schrodinger/sketcher/image_constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/scene_utils.h"
+#include "schrodinger/sketcher/model/monomer_database_filter.h"
 #include "schrodinger/sketcher/rdkit/mol_update.h"
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
@@ -22,12 +23,12 @@
 namespace
 {
 /**
- * For SMILES monomers, we generate tool tips containing atomistic images. Even
- * though these images are vector-based SVGs, they are become aliased when
- * rendered unless we increase the "resolution" of the image. (Presumably, the
- * Qt internals use the SVG's resolution to rasterize the image before
- * displaying it.) This constant controls the ratio of SVG "pixels" to tool tip
- * pixels.
+ * For SMILES monomers and non-native Monomer DB monomers, we generate tool tips
+ * containing atomistic images. Even though these images are vector-based SVGs,
+ * they are become aliased when rendered unless we increase the "resolution" of
+ * the image. (Presumably, the Qt internals use the SVG's resolution to
+ * rasterize the image before displaying it.) This constant controls the ratio
+ * of SVG "pixels" to tool tip pixels.
  */
 const int TOOL_TIP_OVERSAMPLING_RATIO = 2;
 } // namespace
@@ -51,15 +52,15 @@ AbstractMonomerItem::AbstractMonomerItem(
 }
 
 /**
- * @return the tool tip for a SMILES monomer containing the given SMILES string.
- * The tool tip will contain an image of the molecule as a base64-encoded SVG
- * that can be rendered by QToolTip.
+ * @return an HTML image tag containing a picture of the given SMILES string as
+ * a base64-encoded SVG that can be rendered by QToolTip, or an empty string if
+ * the SMILES can't be parsed or rendered
  */
-static QString get_tool_tip_containing_smiles_image(
-    const std::string& smiles, const Fonts& fonts,
-    const AtomDisplaySettings* const atom_display_settings,
-    const BondDisplaySettings* const bond_display_settings,
-    const bool is_dark_mode)
+static QString
+get_structure_image_html(const std::string& smiles, const Fonts& fonts,
+                         const AtomDisplaySettings* const atom_display_settings,
+                         const BondDisplaySettings* const bond_display_settings,
+                         const bool is_dark_mode)
 {
     // convert the SMILES string to an RDKit molecule
     auto smiles_mol = get_prepared_mol_from_smiles(smiles);
@@ -126,21 +127,75 @@ static QString get_tool_tip_containing_smiles_image(
              image_bytes.toBase64());
 }
 
+bool should_show_monomer_db_tool_tip(const rdkit_extensions::MonomerInfo& info)
+{
+    // MonomerDatabase::getMonomerInfo returns only the symbol and polymer type
+    // for monomers that aren't in the database, and SMILES is a required field
+    // for monomers that are
+    return info.smiles.has_value() && !is_native_monomer(info);
+}
+
+QString get_monomer_db_tool_tip_text(const rdkit_extensions::MonomerInfo& info)
+{
+    auto text = QString::fromStdString(info.symbol.value_or(""));
+    auto name = QString::fromStdString(info.name.value_or(""));
+    if (!name.isEmpty()) {
+        text += ": " + name;
+    }
+    auto natural_analog = get_natural_analog_display_text(info);
+    if (!natural_analog.empty()) {
+        text +=
+            QString(" (%1 analog)").arg(QString::fromStdString(natural_analog));
+    }
+    return text;
+}
+
 void AbstractMonomerItem::updateCachedData()
 {
     prepareGeometryChange();
+    // The tool tip may depend on data that just changed, so clear it.
+    // ensureToolTipPopulated() will regenerate it when it's next needed.
+    m_tool_tip_populated = false;
+    setToolTip(QString());
+}
+
+void AbstractMonomerItem::ensureToolTipPopulated()
+{
+    if (!m_tool_tip_populated) {
+        setToolTip(generateToolTip());
+        m_tool_tip_populated = true;
+    }
+}
+
+QString AbstractMonomerItem::generateToolTip() const
+{
+    auto get_image = [this](const std::string& smiles) {
+        return get_structure_image_html(
+            smiles, m_fonts, m_atom_display_settings, m_bond_display_settings,
+            m_is_dark_mode);
+    };
+
     bool is_smiles_monomer = false;
     m_atom->getPropIfPresent(SMILES_MONOMER, is_smiles_monomer);
-    QString tool_tip;
     if (is_smiles_monomer) {
         auto smiles = m_atom->getMonomerInfo()->getResidueName();
-        if (!smiles.empty()) {
-            tool_tip = get_tool_tip_containing_smiles_image(
-                smiles, m_fonts, m_atom_display_settings,
-                m_bond_display_settings, m_is_dark_mode);
-        }
+        return smiles.empty() ? QString() : get_image(smiles);
     }
-    setToolTip(tool_tip);
+
+    auto& monomer_db = rdkit_extensions::MonomerDatabase::instance();
+    auto info = monomer_db.getMonomerInfo(
+        get_monomer_res_name(m_atom), rdkit_extensions::getChainType(*m_atom));
+    if (!should_show_monomer_db_tool_tip(info)) {
+        return QString();
+    }
+    auto text = get_monomer_db_tool_tip_text(info);
+    auto image = get_image(*info.smiles);
+    if (image.isEmpty()) {
+        // QToolTip will display this as plain text, so it mustn't be escaped
+        return text;
+    }
+    return QString("<p align='center'>%1<br>%2</p>")
+        .arg(image, text.toHtmlEscaped());
 }
 
 void AbstractMonomerItem::paint(QPainter* painter,

@@ -3,6 +3,7 @@
 
 #include <boost/test/data/test_case.hpp>
 #include <boost/test/unit_test.hpp>
+#include "../test_common.h"
 #include "schrodinger/sketcher/rdkit/mol_update.h"
 #include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/constants.h"
@@ -10,10 +11,17 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rdkit/GraphMol/Chirality.h>
 #include <rdkit/GraphMol/RWMol.h>
+
+namespace RDKit
+{
+MAKE_ENUM_LOGGABLE(Bond::BondDir)
+MAKE_ENUM_LOGGABLE(Bond::BondStereo)
+} // namespace RDKit
 
 namespace schrodinger
 {
@@ -533,6 +541,341 @@ BOOST_AUTO_TEST_CASE(test_prepare_mol_moved_molblock_wedge_survives_pickle)
                first_input_chirality);
     BOOST_TEST(pasted_mol->getAtomWithIdx(3)->getChiralTag() ==
                second_input_chirality);
+}
+
+// An E double bond between atoms 4 and 5. The only heavy atom substituent on
+// atom 5 is the cyclopropyl ring, which is attached via atom 6.
+static const std::string E_STYRYL_CYCLOPROPANE = "C1=CC=C(/C=C/C2CC2)C=C1";
+static const unsigned int DOUBLE_BOND_ATOM_IDX = 5;
+static const unsigned int RING_ATOM_IDX = 6;
+
+/**
+ * @return E_STYRYL_CYCLOPROPANE, prepared the same way as if it were pasted
+ * into the Sketcher
+ */
+static boost::shared_ptr<RDKit::RWMol> get_e_styryl_cyclopropane()
+{
+    auto mol = get_prepared_mol_from_smiles(E_STYRYL_CYCLOPROPANE);
+    BOOST_REQUIRE(mol != nullptr);
+    update_molecule_on_change(*mol);
+    return mol;
+}
+
+/**
+ * Replace a bond with a single bond with the specified direction, the same way
+ * that the Sketcher does when a bond tool is used on an existing bond (see
+ * MolModel::mutateBondCommandFunc and MolModel::flipBondCommandFunc), and then
+ * update the molecule.
+ * @param mol The molecule to modify
+ * @param begin_atom_idx The index of the atom that the new bond should start at
+ * @param end_atom_idx The index of the atom that the new bond should end at
+ * @param bond_dir The direction for the new bond
+ */
+static void replace_with_single_bond(RDKit::RWMol& mol,
+                                     const unsigned int begin_atom_idx,
+                                     const unsigned int end_atom_idx,
+                                     const RDKit::Bond::BondDir bond_dir)
+{
+    auto bond_idx =
+        mol.getBondBetweenAtoms(begin_atom_idx, end_atom_idx)->getIdx();
+    RDKit::Bond new_bond(RDKit::Bond::SINGLE);
+    new_bond.setBondDir(bond_dir);
+    mol.replaceBond(bond_idx, &new_bond);
+    auto bond = mol.getBondWithIdx(bond_idx);
+    if (bond->getBeginAtomIdx() != begin_atom_idx) {
+        bond->setEndAtomIdx(bond->getBeginAtomIdx());
+        bond->setBeginAtomIdx(begin_atom_idx);
+    }
+    update_molecule_on_change(mol);
+}
+
+/**
+ * Make sure that the double bond of E_STYRYL_CYCLOPROPANE has the specified
+ * stereochemistry and CIP label, that it has a stereo annotation (which is
+ * what the Sketcher displays) if and only if it has a CIP label, and that it
+ * isn't drawn as a crossed bond
+ */
+static void check_double_bond_stereo(const RDKit::ROMol& mol,
+                                     const RDKit::Bond::BondStereo exp_stereo,
+                                     const std::optional<std::string>& exp_cip)
+{
+    auto bond =
+        mol.getBondBetweenAtoms(DOUBLE_BOND_ATOM_IDX - 1, DOUBLE_BOND_ATOM_IDX);
+    BOOST_TEST(bond->getStereo() == exp_stereo);
+    BOOST_TEST(bond->getBondDir() != RDKit::Bond::BondDir::EITHERDOUBLE);
+    std::string cip;
+    if (bond->getPropIfPresent(RDKit::common_properties::_CIPCode, cip)) {
+        BOOST_TEST(exp_cip.has_value());
+        BOOST_TEST(cip == exp_cip.value_or(""));
+    } else {
+        BOOST_TEST(!exp_cip.has_value());
+    }
+    BOOST_TEST(bond->hasProp(RDKit::common_properties::bondNote) ==
+               exp_cip.has_value());
+}
+
+/**
+ * Wedging or dashing the bond between a double bond and its only heavy atom
+ * substituent on one end must not remove the double bond's E/Z
+ * stereochemistry. This applies regardless of which end of the bond the wedge
+ * or dash starts at.
+ */
+BOOST_DATA_TEST_CASE(test_wedge_next_to_double_bond_keeps_double_bond_stereo,
+                     bdata::make({RDKit::Bond::BondDir::BEGINWEDGE,
+                                  RDKit::Bond::BondDir::BEGINDASH}) *
+                         bdata::make({true, false}),
+                     bond_dir, wedge_starts_at_double_bond)
+{
+    auto mol = get_e_styryl_cyclopropane();
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOTRANS, "E");
+
+    auto [begin_idx, end_idx] =
+        wedge_starts_at_double_bond
+            ? std::pair{DOUBLE_BOND_ATOM_IDX, RING_ATOM_IDX}
+            : std::pair{RING_ATOM_IDX, DOUBLE_BOND_ATOM_IDX};
+    replace_with_single_bond(*mol, begin_idx, end_idx, bond_dir);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOTRANS, "E");
+    // the wedge or dash must still be there
+    auto bond = mol->getBondBetweenAtoms(begin_idx, end_idx);
+    BOOST_TEST(bond->getBondDir() == bond_dir);
+    BOOST_TEST(bond->getBeginAtomIdx() == begin_idx);
+
+    // and none of this should change on further updates
+    update_molecule_on_change(*mol);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOTRANS, "E");
+    BOOST_TEST(bond->getBondDir() == bond_dir);
+}
+
+/**
+ * A wavy bond next to a double bond means that the double bond's
+ * stereochemistry is unknown, so the double bond must not get an E/Z label.
+ * The double bond must not be turned into a crossed bond, though, since that
+ * would remain after the wavy bond is removed. This applies regardless of which
+ * end of the bond the wavy bond starts at.
+ */
+BOOST_DATA_TEST_CASE(test_wavy_bond_next_to_double_bond_removes_ez_label,
+                     bdata::make({true, false}), wavy_starts_at_double_bond)
+{
+    auto mol = get_e_styryl_cyclopropane();
+    auto [begin_idx, end_idx] =
+        wavy_starts_at_double_bond
+            ? std::pair{DOUBLE_BOND_ATOM_IDX, RING_ATOM_IDX}
+            : std::pair{RING_ATOM_IDX, DOUBLE_BOND_ATOM_IDX};
+    replace_with_single_bond(*mol, begin_idx, end_idx,
+                             RDKit::Bond::BondDir::UNKNOWN);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOANY,
+                             std::nullopt);
+    auto bond = mol->getBondBetweenAtoms(begin_idx, end_idx);
+    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::UNKNOWN);
+
+    // make sure nothing changes when the molecule is edited elsewhere
+    update_molecule_on_change(*mol);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOANY,
+                             std::nullopt);
+    BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::UNKNOWN);
+
+    // removing the wavy bond should restore the E/Z stereochemistry
+    replace_with_single_bond(*mol, begin_idx, end_idx,
+                             RDKit::Bond::BondDir::NONE);
+    check_double_bond_stereo(*mol, RDKit::Bond::BondStereo::STEREOTRANS, "E");
+}
+
+/**
+ * @return a V2000 molblock for but-2-ene with a wavy bond between atoms 1 and 2
+ * (indices 0 and 1), which is next to the double bond
+ * @param wavy_starts_at_double_bond Whether the wavy bond should start at the
+ * double bond atom (instead of ending there)
+ */
+static std::string get_butene_with_wavy_bond(bool wavy_starts_at_double_bond)
+{
+    std::string wavy_bond =
+        wavy_starts_at_double_bond ? "  2  1  1  4" : "  1  2  1  4";
+    return R"(
+     RDKit          2D
+
+  4  3  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    2.5981    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    3.8971    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+)" + wavy_bond +
+           R"(
+  2  3  2  0
+  3  4  1  0
+M  END
+)";
+}
+
+/**
+ * RDKit's molblock parser gives a double bond next to a wavy bond STEREOANY,
+ * which is the same stereo as a crossed double bond. Make sure that this
+ * double bond isn't turned into a crossed bond when the molblock is imported.
+ */
+BOOST_DATA_TEST_CASE(test_import_wavy_bond_next_to_double_bond,
+                     bdata::make({true, false}), wavy_starts_at_double_bond)
+{
+    auto mol = rdkit_extensions::to_rdkit(
+        get_butene_with_wavy_bond(wavy_starts_at_double_bond),
+        rdkit_extensions::Format::MDL_MOLV2000);
+    prepare_mol(*mol);
+    update_molecule_on_change(*mol);
+    // make sure nothing changes when the molecule is edited
+    update_molecule_on_change(*mol);
+
+    auto double_bond = mol->getBondBetweenAtoms(1, 2);
+    BOOST_TEST(
+        (double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOANY ||
+         double_bond->getStereo() == RDKit::Bond::BondStereo::STEREONONE));
+    BOOST_TEST(double_bond->getBondDir() != RDKit::Bond::BondDir::EITHERDOUBLE);
+    BOOST_TEST(!double_bond->hasProp(RDKit::common_properties::_CIPCode));
+    BOOST_TEST(mol->getBondBetweenAtoms(0, 1)->getBondDir() ==
+               RDKit::Bond::BondDir::UNKNOWN);
+}
+
+// A molecule with both a stereo double bond (atoms 6 and 7) and an
+// atropisomeric bond (atoms 7 and 8), where the atropisomer is defined by the
+// wedge on the bond from atom 8 to atom 3. (From RDKit's
+// atropisomers/atropWedgeTest.sdf test file.)
+static const std::string ATROPISOMER_NEXT_TO_DOUBLE_BOND = R"(
+  Mrv2311 04022414362D
+
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 16 16 0 0 1
+M  V30 BEGIN ATOM
+M  V30 1 C -8.6774 -0.1716 0 0
+M  V30 2 C -8.6774 -1.7116 0 0
+M  V30 3 C -7.3437 -2.4816 0 0
+M  V30 4 C -6.01 -1.7116 0 0
+M  V30 5 C -7.3437 0.5984 0 0
+M  V30 6 C -3.3427 -1.7116 0 0
+M  V30 7 C -3.3427 -0.1716 0 0
+M  V30 8 C -4.6764 0.5984 0 0
+M  V30 9 N -6.01 -0.1716 0 0 CFG=1
+M  V30 10 O -7.3437 2.1384 0 0
+M  V30 11 C -4.6764 2.1384 0 0
+M  V30 12 Br -3.3427 2.9084 0 0
+M  V30 13 Cl -6.01 2.9084 0 0
+M  V30 14 C -2.009 0.5984 0 0
+M  V30 15 O -4.6763 -2.4816 0 0
+M  V30 16 C -2.3735 -2.9084 0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 1 2
+M  V30 2 1 2 3
+M  V30 3 1 3 4
+M  V30 4 1 9 4 CFG=1
+M  V30 5 1 9 5
+M  V30 6 1 5 1
+M  V30 7 1 6 7
+M  V30 8 2 7 8
+M  V30 9 1 8 9
+M  V30 10 2 5 10
+M  V30 11 1 8 11
+M  V30 12 1 11 13
+M  V30 13 1 7 14
+M  V30 14 2 4 15
+M  V30 15 1 16 6
+M  V30 16 1 11 12
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+)";
+
+/**
+ * Preserve both the atropisomer and the double bond stereo, including when
+ * the wedge defining the atropisomer is itself next to the double bond.
+ */
+BOOST_DATA_TEST_CASE(test_atropisomer_next_to_stereo_double_bond,
+                     bdata::make({false, true}), wedge_next_to_double_bond)
+{
+    auto mol =
+        rdkit_extensions::to_rdkit(ATROPISOMER_NEXT_TO_DOUBLE_BOND,
+                                   rdkit_extensions::Format::MDL_MOLV3000);
+    prepare_mol(*mol);
+    auto wedge_bond = mol->getBondBetweenAtoms(8, 3);
+    if (wedge_next_to_double_bond) {
+        wedge_bond->setBondDir(RDKit::Bond::BondDir::NONE);
+        wedge_bond = mol->getBondBetweenAtoms(7, 10);
+        wedge_bond->setBondDir(RDKit::Bond::BondDir::BEGINWEDGE);
+    }
+    update_molecule_on_change(*mol);
+
+    auto atrop_bond = mol->getBondBetweenAtoms(7, 8);
+    BOOST_TEST(
+        (atrop_bond->getStereo() == RDKit::Bond::BondStereo::STEREOATROPCW ||
+         atrop_bond->getStereo() == RDKit::Bond::BondStereo::STEREOATROPCCW));
+    auto double_bond = mol->getBondBetweenAtoms(6, 7);
+    BOOST_TEST(
+        (double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOCIS ||
+         double_bond->getStereo() == RDKit::Bond::BondStereo::STEREOTRANS));
+    BOOST_TEST(wedge_bond->getBondDir() == RDKit::Bond::BondDir::BEGINWEDGE);
+}
+
+/**
+ * Wedging or dashing the bond between a double bond and its only heavy atom
+ * substituent on one end must not remove the double bond's E/Z
+ * stereochemistry, even when the molecule also has an atropisomer. All wedges
+ * and dashes are restored before assignStereochemistry() is called so that it
+ * can redetect the atropisomer, so this makes sure that the double bond
+ * stereochemistry isn't then lost. This applies regardless of which end of the
+ * bond the wedge or dash starts at.
+ */
+BOOST_DATA_TEST_CASE(test_wedged_double_bond_substituent_with_atropisomer,
+                     bdata::make({RDKit::Bond::BondDir::BEGINWEDGE,
+                                  RDKit::Bond::BondDir::BEGINDASH}) *
+                         bdata::make({true, false}),
+                     bond_dir, wedge_starts_at_double_bond)
+{
+    auto mol =
+        rdkit_extensions::to_rdkit(ATROPISOMER_NEXT_TO_DOUBLE_BOND,
+                                   rdkit_extensions::Format::MDL_MOLV3000);
+    // Remove the methyl group from atom 6 of the double bond, which leaves atom
+    // 5 as that end's only heavy atom substituent. No other atom indices that
+    // this test uses are affected.
+    mol->removeAtom(13u);
+    prepare_mol(*mol);
+    update_molecule_on_change(*mol);
+
+    const unsigned int double_bond_atom_idx = 6;
+    const unsigned int substituent_atom_idx = 5;
+    auto double_bond = mol->getBondBetweenAtoms(double_bond_atom_idx, 7);
+    auto exp_double_bond_stereo = double_bond->getStereo();
+    BOOST_REQUIRE(
+        (exp_double_bond_stereo == RDKit::Bond::BondStereo::STEREOCIS ||
+         exp_double_bond_stereo == RDKit::Bond::BondStereo::STEREOTRANS));
+    auto atrop_bond = mol->getBondBetweenAtoms(7, 8);
+    auto exp_atrop_stereo = atrop_bond->getStereo();
+    BOOST_REQUIRE(
+        (exp_atrop_stereo == RDKit::Bond::BondStereo::STEREOATROPCW ||
+         exp_atrop_stereo == RDKit::Bond::BondStereo::STEREOATROPCCW));
+    auto atrop_wedge_bond = mol->getBondBetweenAtoms(8, 3);
+    BOOST_REQUIRE(atrop_wedge_bond->getBondDir() ==
+                  RDKit::Bond::BondDir::BEGINWEDGE);
+
+    auto [begin_idx, end_idx] =
+        wedge_starts_at_double_bond
+            ? std::pair{double_bond_atom_idx, substituent_atom_idx}
+            : std::pair{substituent_atom_idx, double_bond_atom_idx};
+    replace_with_single_bond(*mol, begin_idx, end_idx, bond_dir);
+
+    // check the stereochemistry, then make sure that none of it changes on a
+    // further update
+    for (bool updated_again : {false, true}) {
+        BOOST_TEST_CONTEXT("updated again: " << updated_again)
+        {
+            if (updated_again) {
+                update_molecule_on_change(*mol);
+            }
+            BOOST_TEST(double_bond->getStereo() == exp_double_bond_stereo);
+            BOOST_TEST(atrop_bond->getStereo() == exp_atrop_stereo);
+            BOOST_TEST(atrop_wedge_bond->getBondDir() ==
+                       RDKit::Bond::BondDir::BEGINWEDGE);
+            auto wedge_bond = mol->getBondBetweenAtoms(begin_idx, end_idx);
+            BOOST_TEST(wedge_bond->getBondDir() == bond_dir);
+            BOOST_TEST(wedge_bond->getBeginAtomIdx() == begin_idx);
+        }
+    }
 }
 
 /**

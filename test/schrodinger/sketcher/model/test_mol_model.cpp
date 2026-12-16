@@ -49,6 +49,7 @@
 #include "schrodinger/sketcher/rdkit/monomeric.h"
 #include "schrodinger/sketcher/rdkit/rgroup.h"
 #include "schrodinger/sketcher/rdkit/s_group_constants.h"
+#include "schrodinger/sketcher/molviewer/constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/monomer_utils.h"
 #include "schrodinger/sketcher/rdkit/atoms_and_bonds.h"
@@ -2835,6 +2836,102 @@ BOOST_AUTO_TEST_CASE(test_adding_fragments)
 }
 
 /**
+ * Make sure a ring fragment recognizes both endpoints of a slightly distorted
+ * bond when fusing with an existing ring system.
+ */
+BOOST_AUTO_TEST_CASE(test_ring_fragment_fuses_to_distorted_bond)
+{
+    const std::string core_mol = R"(
+     RDKit          2D
+
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 6 6 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 1.582644 -2.214454 0.000000 0
+M  V30 2 C 0.157675 -2.677444 0.000000 0
+M  V30 3 C -0.955771 -1.674881 0.000000 0
+M  V30 4 C -0.682318 -0.221695 0.000000 0
+M  V30 5 N 0.780720 0.253665 0.000000 0
+M  V30 6 C 1.894167 -0.748899 0.000000 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 1 2
+M  V30 2 1 2 3
+M  V30 3 1 3 4
+M  V30 4 1 5 6
+M  V30 5 1 6 1
+M  V30 6 1 5 4
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+$$$$
+)";
+
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    import_mol_text(&model, core_mol);
+    auto* mol = model.getMol();
+    BOOST_REQUIRE(mol->getNumAtoms() == 6);
+
+    auto frag = rdkit_extensions::to_rdkit(BENZENE_FRAG_SMILES);
+    prepare_mol(*frag);
+    auto* core_bond = mol->getBondWithIdx(5); // bond between atoms 4 and 5
+    auto [frag_conf, core_atom] = align_fragment_with_bond(*frag, core_bond);
+    frag->getConformer() = frag_conf;
+    model.addFragment(*frag, core_atom);
+
+    // Both endpoints of the clicked bond are shared with the new ring.
+    BOOST_TEST(mol->getNumAtoms() == 10);
+    BOOST_TEST(mol->getNumBonds() == 11);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(3)) == 3);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(4)) == 3);
+}
+
+/**
+ * Choose the closest overlapping neighbor regardless of neighbor order, and
+ * only continue matching through that neighbor.
+ */
+BOOST_DATA_TEST_CASE(test_fragment_uses_closest_overlapping_neighbor,
+                     boost::unit_test::data::make({1u, 3u}), near_idx)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    auto core = rdkit_extensions::to_rdkit("C(CC)CC");
+    prepare_mol(*core);
+    auto far_idx = near_idx == 1u ? 3u : 1u;
+    auto& core_conf = core->getConformer();
+    core_conf.setAtomPos(0, {0, 0, 0});
+    core_conf.setAtomPos(near_idx,
+                         {BOND_LENGTH, MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(
+        near_idx + 1,
+        {BOND_LENGTH, BOND_LENGTH + MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    core_conf.setAtomPos(far_idx,
+                         {BOND_LENGTH, 3 * MAX_DIST_FOR_FRAG_OVERLAP / 4, 0});
+    // This atom overlaps the fragment's terminal N, but is reachable only
+    // through the farther candidate and must not be included in the mapping.
+    core_conf.setAtomPos(far_idx + 1, {2 * BOND_LENGTH, 0, 0});
+    model.addMol(*core, "Import molecule", /* reposition_mol = */ false);
+    auto* mol = model.getMol();
+
+    auto frag = rdkit_extensions::to_rdkit("*CCN |$_AP1;;;$|");
+    prepare_mol(*frag);
+    auto& frag_conf = frag->getConformer();
+    frag_conf.setAtomPos(1, {0, 0, 0});
+    frag_conf.setAtomPos(2, {BOND_LENGTH, 0, 0});
+    frag_conf.setAtomPos(3, {2 * BOND_LENGTH, 0, 0});
+    model.addFragment(*frag, mol->getAtomWithIdx(0));
+
+    BOOST_TEST(mol->getNumAtoms() == 6);
+    BOOST_TEST(mol->getNumBonds() == 5);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(near_idx)) == 3);
+    BOOST_TEST(mol->getAtomDegree(mol->getAtomWithIdx(far_idx)) == 2);
+    BOOST_TEST(mol->getAtomWithIdx(far_idx + 1)->getAtomicNum() == 6);
+    BOOST_TEST(get_mol_text(&model, Format::SMILES) == "CCCC(C)N");
+}
+
+/**
  * Make sure that getMolForExport returns the expected molecule and properly
  * strips all internal properties and bookmarks.
  */
@@ -2882,6 +2979,35 @@ BOOST_AUTO_TEST_CASE(test_getSelectedMolForExport)
     BOOST_TEST(mol->getBondBookmarks()->empty());
     BOOST_TEST(!mol->getAtomWithIdx(0)->hasProp("SKETCHER_TAG"));
     BOOST_TEST(!mol->getBondWithIdx(0)->hasProp("SKETCHER_TAG"));
+}
+
+BOOST_AUTO_TEST_CASE(test_copy_double_bond_without_wavy_neighbor)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    import_mol_text(&model, "CC=CC");
+    auto mol = model.getMol();
+    model.mutateBonds({mol->getBondBetweenAtoms(0, 1)},
+                      BondTool::SINGLE_EITHER);
+    auto double_bond = mol->getBondBetweenAtoms(1, 2);
+    BOOST_REQUIRE_EQUAL(double_bond->getStereo(), RDKit::Bond::STEREOANY);
+
+    // Copy just the double bond and prepare it as we would on paste.
+    model.select({}, {double_bond}, {}, {}, {}, SelectMode::SELECT);
+    auto copy = model.getSelectedMolForExport();
+    BOOST_REQUIRE_EQUAL(copy->getNumBonds(), 1);
+    prepare_mol(*copy);
+    BOOST_TEST(copy->getBondWithIdx(0)->getBondDir() !=
+               RDKit::Bond::EITHERDOUBLE);
+
+    // An explicitly crossed bond must stay crossed.
+    model.mutateBonds({double_bond}, BondTool::DOUBLE_EITHER);
+    model.select({}, {mol->getBondBetweenAtoms(1, 2)}, {}, {}, {},
+                 SelectMode::SELECT);
+    copy = model.getSelectedMolForExport();
+    prepare_mol(*copy);
+    BOOST_TEST(copy->getBondWithIdx(0)->getBondDir() ==
+               RDKit::Bond::EITHERDOUBLE);
 }
 
 BOOST_AUTO_TEST_CASE(test_getReactionForExport)

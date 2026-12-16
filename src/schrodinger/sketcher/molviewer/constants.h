@@ -412,7 +412,10 @@ const qreal S_GROUP_HIGHLIGHT_PADDING = 6.0;
 // atoms that have identical coordinates to core atoms.  This is the max
 // distance (in MolModel coordinates) for two coordinates to be considered
 // "identical."
-const double MAX_DIST_FOR_FRAG_OVERLAP = 0.01;
+// This empirical tolerance is roughly 3.3% of the nominal 1.5-unit bond length.
+// It accommodates the approximately 0.038-unit endpoint mismatch caused by
+// the distorted 1.538-unit ring bond in SKETCH-2936.
+const double MAX_DIST_FOR_FRAG_OVERLAP = 0.05;
 
 // the dimensions of brackets around substance groups. BRAKETS_LONG_SIDE is
 // defined in sketcher/rdkit/sgroup.h

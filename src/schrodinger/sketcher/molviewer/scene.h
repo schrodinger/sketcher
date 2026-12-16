@@ -310,6 +310,15 @@ class SKETCHER_API Scene : public QGraphicsScene
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
 
     /**
+     * Populate the tool tips of any monomers under the cursor before showing a
+     * tool tip. Monomer tool tips can contain structure images, so they're
+     * populated on demand to avoid any delays from immediately rendering all
+     * tool tips on every update. See
+     * AbstractMonomerItem::ensureToolTipPopulated().
+     */
+    void helpEvent(QGraphicsSceneHelpEvent* event) override;
+
+    /**
      * Update the graphics items selection in response to a change in the
      * MolModel selection.
      */
