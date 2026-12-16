@@ -105,6 +105,19 @@ static const ResidueQuery GENERIC_AMINO_ACID_QUERY{prepare_static_mol_query(
 static const ResidueQuery GLYCINE_AMINO_ACID_QUERY{prepare_static_mol_query(
     "[NX3,NX4+:1][CX4H2][CX3:2](=[OX1])[O,#7:9]",
     "GLYCINE")}; // no side chain
+// Variants of the above for residues whose carbonyl carbon has no third
+// neighbor (no OXT, and the next residue is missing), such as the residue
+// before a chain break in an experimental structure. The carbonyl carbon must
+// have exactly two heavy-atom neighbors, so that ketones are not matched.
+static const ResidueQuery TRUNCATED_CYSTEINE_QUERY{prepare_static_mol_query(
+    "[NX3,NX4+:1][CX4H]([CX4H2][S:3])[CX3;D2:2]=[OX1]",
+    "TRUNCATED_CYSTEINE")};
+static const ResidueQuery TRUNCATED_GENERIC_AMINO_ACID_QUERY{
+    prepare_static_mol_query("[NX3,NX4+:1][CX4H]([*:8])[CX3;D2:2]=[OX1]",
+                             "TRUNCATED_GENERIC")};
+static const ResidueQuery TRUNCATED_GLYCINE_AMINO_ACID_QUERY{
+    prepare_static_mol_query("[NX3,NX4+:1][CX4H2][CX3;D2:2]=[OX1]",
+                             "TRUNCATED_GLYCINE")};
 // clang-format on
 
 static const std::unordered_map<std::string, ChainType> BIOVIA_CHAIN_TYPE_MAP =
@@ -1397,7 +1410,8 @@ void checkBackboneAttachmentPointsUsedOnce(const std::vector<Linkage>& linkages)
 void identifyMonomers(RDKit::RWMol& atomistic_mol,
                       std::vector<MonomerMatch>& monomers, bool complex_mode,
                       MonomerInfoCache& monomer_info_cache,
-                      bool reject_overlapping = false)
+                      bool reject_overlapping = false,
+                      bool tolerate_missing_atoms = false)
 {
     // Approach for identifying monomers:
     // 1. Find all matches with SMARTS queries for amino acids
@@ -1430,6 +1444,16 @@ void identifyMonomers(RDKit::RWMol& atomistic_mol,
                          sidechain_attch_pts, reject_overlapping);
     addMatchesToMonomers(GLYCINE_AMINO_ACID_QUERY, atomistic_mol, monomers,
                          sidechain_attch_pts, reject_overlapping);
+    if (tolerate_missing_atoms) {
+        // Residues lacking the atom after the carbonyl carbon are searched
+        // last, so that they never take atoms from a complete residue.
+        for (const auto* query :
+             {&TRUNCATED_CYSTEINE_QUERY, &TRUNCATED_GENERIC_AMINO_ACID_QUERY,
+              &TRUNCATED_GLYCINE_AMINO_ACID_QUERY}) {
+            addMatchesToMonomers(*query, atomistic_mol, monomers,
+                                 sidechain_attch_pts, reject_overlapping);
+        }
+    }
 
     // Add sidechains to monomers (if not specified in the above queries)
     for (const auto& [monomer_idx, sidechain_attach] : sidechain_attch_pts) {
@@ -2805,7 +2829,8 @@ auto make_atomistic_mol = [](auto& input_mol) {
  */
 std::pair<RDKit::RWMol, std::vector<MonomerMatch>>
 identifyAndOrderMonomers(const RDKit::ROMol& mol,
-                         MonomerInfoCache& monomer_info_cache)
+                         MonomerInfoCache& monomer_info_cache,
+                         bool tolerate_missing_atoms = false)
 {
     // Try a full conversion to monomeric and discard the result, just to see
     // if complex_mode is required.
@@ -2821,7 +2846,8 @@ identifyAndOrderMonomers(const RDKit::ROMol& mol,
 
     std::vector<MonomerMatch> monomers;
     identifyMonomers(atomistic_mol, monomers, complex_mode, monomer_info_cache,
-                     /*reject_overlapping=*/complex_mode);
+                     /*reject_overlapping=*/complex_mode,
+                     tolerate_missing_atoms);
 
     std::vector<Linkage> linkages;
     detectLinkages(atomistic_mol, monomers, linkages);
@@ -2934,7 +2960,8 @@ RDKit::AtomMonomerInfo* addResidueInfoToAtom(RDKit::Atom& atom, int res_num,
     return atom.getMonomerInfo();
 }
 
-std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
+std::vector<std::vector<unsigned int>>
+addResidueInfo(RDKit::ROMol& mol, const ResidueInfoOptions& options)
 {
     using namespace RDKit::v2::SmilesParse;
 
@@ -2948,8 +2975,8 @@ std::vector<std::vector<unsigned int>> addResidueInfo(RDKit::ROMol& mol)
 
     MonomerInfoCache monomer_info_cache;
 
-    auto [atomistic_mol, monomers] =
-        identifyAndOrderMonomers(mol, monomer_info_cache);
+    auto [atomistic_mol, monomers] = identifyAndOrderMonomers(
+        mol, monomer_info_cache, options.tolerate_missing_atoms);
 
     // First pass: count monomers per chain to identify single-monomer chains.
     std::map<int, int> monomers_per_chain;

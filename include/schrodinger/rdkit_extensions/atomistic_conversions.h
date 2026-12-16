@@ -56,6 +56,21 @@ RDKIT_EXTENSIONS_API boost::shared_ptr<RDKit::RWMol>
 toAtomistic(const RDKit::ROMol& monomer_mol);
 
 /**
+ * Options for addResidueInfo(). This is a struct, and not a list of flags,
+ * because the Python wrapper does not support named arguments.
+ */
+struct RDKIT_EXTENSIONS_API ResidueInfoOptions {
+    /**
+     * Also recognize amino acid residues whose backbone carbonyl carbon is
+     * bonded only to the alpha carbon and the carbonyl oxygen, as happens for
+     * the last residue before a chain break or a C-terminus without OXT in an
+     * experimental structure. By default, such residues are not recognized,
+     * because that would also match amino aldehydes.
+     */
+    bool tolerate_missing_atoms = false;
+};
+
+/**
  * Identify the residues in a molecule and set the AtomMonomerInfo for each
  * atom, including atom name, residue name and number, and chain ID.
  *
@@ -65,12 +80,14 @@ toAtomistic(const RDKit::ROMol& monomer_mol);
  * containing more than one monomer; single-monomer chains are assigned a space
  * character as the chain ID. Residue numbers start from 1 for each chain.
  *
+ * @param options see ResidueInfoOptions
  * @return atom indices of each monomer, in the order in which residue numbers
  * were assigned
  * @throw std::runtime_error if atomistic_mol has graph hydrogens.
  */
 RDKIT_EXTENSIONS_API std::vector<std::vector<unsigned int>>
-addResidueInfo(RDKit::ROMol& atomistic_mol);
+addResidueInfo(RDKit::ROMol& atomistic_mol,
+               const ResidueInfoOptions& options = ResidueInfoOptions());
 
 } // namespace rdkit_extensions
 } // namespace schrodinger
