@@ -1715,6 +1715,11 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
  *
  * @param text the text to convert
  * @param format the format to interpret the text as
+ * @param replace_smiles_monomers If true, any inline SMILES monomers (e.g. from
+ * HELM) in a molecule that are equivalent to a monomer from the monomer
+ * database are replaced with that database monomer. See
+ * rdkit_extensions::replaceSmilesMonomersWithDatabaseMonomers. Defaults to
+ * false, which keeps inline SMILES monomers as given.
  *
  * @throw std::exception if the text cannot be interpretted as the specified
  * format
@@ -1722,7 +1727,8 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
 SKETCHER_API std::variant<boost::shared_ptr<RDKit::RWMol>,
                           boost::shared_ptr<RDKit::ChemicalReaction>>
 convert_text_to_mol_or_reaction(const std::string& text,
-                                const rdkit_extensions::Format format);
+                                const rdkit_extensions::Format format,
+                                const bool replace_smiles_monomers = false);
 
 /**
  * Add the molecule or reaction to the given MolModel
@@ -1746,8 +1752,11 @@ SKETCHER_API void add_mol_or_reaction_to_mol_model(
     const bool enforce_monomer_validity = true);
 
 /**
- * Add the molecule or reaction to the given MolModel.  See
- * convert_text_to_mol_or_reaction and add_mol_or_reaction_to_mol_model for
+ * Add the molecule or reaction to the given MolModel. Any inline SMILES
+ * monomers that are equivalent to a monomer from the monomer database are
+ * replaced with that database monomer (i.e. this function calls
+ * convert_text_to_mol_or_reaction with replace_smiles_monomers set to true).
+ * See convert_text_to_mol_or_reaction and add_mol_or_reaction_to_mol_model for
  * param documentation.
  *
  * @throw std::exception if the text cannot be interpretted as the specified

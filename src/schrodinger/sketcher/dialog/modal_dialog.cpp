@@ -1,9 +1,9 @@
 #include "schrodinger/sketcher/dialog/modal_dialog.h"
 
-#include <algorithm>
-
 #include <QCheckBox>
 #include <QComboBox>
+#include <QEvent>
+#include <QHideEvent>
 #include <QLineEdit>
 #include <QRadioButton>
 #include <QScreen>
@@ -13,10 +13,60 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include "schrodinger/sketcher/sketcher_css_style.h"
+#include "schrodinger/sketcher/widget/widget_utils.h"
+
 namespace schrodinger
 {
 namespace sketcher
 {
+
+/**
+ * Translucent widget that covers the entirety of its parent widget while it's
+ * visible. Used to show that the parent widget is blocked by a modal dialog.
+ */
+class ModalDialogHaze : public QWidget
+{
+  public:
+    explicit ModalDialogHaze(QWidget* parent) : QWidget(parent)
+    {
+        setObjectName("modal_dialog_haze");
+        // required for the style sheet background to be painted on a plain
+        // QWidget subclass
+        setAttribute(Qt::WA_StyledBackground);
+        setStyleSheet(MODAL_DIALOG_HAZE_STYLE);
+        hide();
+        parent->installEventFilter(this);
+    }
+
+  protected:
+    void showEvent(QShowEvent* event) override
+    {
+        QWidget::showEvent(event);
+        coverParent();
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == parentWidget() && isVisible()) {
+            if (event->type() == QEvent::Resize) {
+                coverParent();
+            } else if (event->type() == QEvent::ChildAdded) {
+                // make sure that newly added children don't appear on top of
+                // the haze
+                raise();
+            }
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+  private:
+    void coverParent()
+    {
+        setGeometry(parentWidget()->rect());
+        raise();
+    }
+};
 
 ModalDialog::ModalDialog(QWidget* parent, Qt::WindowFlags f) :
     QDialog(parent, f)
@@ -52,11 +102,29 @@ ModalDialog::ModalDialog(QWidget* parent, Qt::WindowFlags f) :
 #endif
 }
 
-ModalDialog::~ModalDialog() = default;
+ModalDialog::~ModalDialog()
+{
+    // the haze is owned by the hazed widget, so we have to delete it explicitly
+    // (unless the hazed widget has already been destroyed)
+    delete m_haze;
+}
+
+void ModalDialog::setHazedWidget(QWidget* widget)
+{
+    delete m_haze;
+    if (widget == nullptr) {
+        return;
+    }
+    m_haze = new ModalDialogHaze(widget);
+    m_haze->setVisible(isVisible());
+}
 
 void ModalDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
+    if (m_haze != nullptr) {
+        m_haze->show();
+    }
 #ifdef __EMSCRIPTEN__
     // Each WASM canvas is a QScreen, so resizing the canvas changes the screen
     // geometry without moving the dialog. Without this, shrinking the canvas
@@ -68,6 +136,14 @@ void ModalDialog::showEvent(QShowEvent* event)
 #endif
 }
 
+void ModalDialog::hideEvent(QHideEvent* event)
+{
+    if (m_haze != nullptr) {
+        m_haze->hide();
+    }
+    QDialog::hideEvent(event);
+}
+
 void ModalDialog::moveOntoScreen()
 {
     if (!isVisible()) {
@@ -75,19 +151,12 @@ void ModalDialog::moveOntoScreen()
         // next time it's shown
         return;
     }
-    const auto bounds = screen()->availableGeometry();
     const auto frame = frameGeometry();
-    // Apply the bottom/right limit first so that the top/left limit wins when
-    // the dialog is too large to fit
-    const int x =
-        std::max(std::min(frame.left(), bounds.right() - frame.width() + 1),
-                 bounds.left());
-    const int y =
-        std::max(std::min(frame.top(), bounds.bottom() - frame.height() + 1),
-                 bounds.top());
-    if (x != frame.left() || y != frame.top()) {
+    const auto pos =
+        clamp_position_to_bounds(frame, screen()->availableGeometry());
+    if (pos != frame.topLeft()) {
         // For a window, move() positions the frame, not the contents
-        move(x, y);
+        move(pos);
     }
 }
 

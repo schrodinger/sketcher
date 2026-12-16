@@ -23,6 +23,7 @@
 #include <rdkit/GraphMol/SmilesParse/SmilesParse.h>
 #include <rdkit/GraphMol/SmilesParse/SmilesWrite.h>
 #include <rdkit/GraphMol/Substruct/SubstructMatch.h>
+#include "schrodinger/rdkit_extensions/constants.h"
 #include "schrodinger/rdkit_extensions/molops.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -51,29 +52,6 @@ using AttachmentMap =
 using AtomIndexSet = std::unordered_set<unsigned int>;
 
 static const std::string ATOM_PDB_NAME_PROP{"pdbName"};
-
-const std::unordered_map<std::string, std::string> three_character_codes({
-    {"A", "ALA"}, // Alanine
-    {"R", "ARG"}, // Arginine
-    {"N", "ASN"}, // Asparagine
-    {"D", "ASP"}, // Aspartic
-    {"C", "CYS"}, // Cysteine
-    {"Q", "GLN"}, // Glutamine
-    {"E", "GLU"}, // Glutamic
-    {"G", "GLY"}, // Glycine
-    {"H", "HIS"}, // Histidine
-    {"I", "ILE"}, // Isoleucine
-    {"L", "LEU"}, // Leucine
-    {"K", "LYS"}, // Lysine
-    {"M", "MET"}, // Methionine
-    {"F", "PHE"}, // Phenylalanine
-    {"P", "PRO"}, // Proline
-    {"S", "SER"}, // Serine
-    {"T", "THR"}, // Threonine
-    {"W", "TRP"}, // Tryptophan
-    {"Y", "TYR"}, // Tyrosine
-    {"V", "VAL"}, // Valine
-});
 
 static const std::map<unsigned int, std::string> BIOVIA_ATTCHPT_MAP = {
     {1, "Al"}, // Backbone attachment point
@@ -511,22 +489,25 @@ void namePeptideBackbone(RDKit::RWMol& monomer,
     }
 }
 
-void setResidueInfo(RDKit::RWMol& new_monomer, const std::string& monomer_label,
-                    unsigned int residue_number, char chain_id,
-                    ChainType chain_type, unsigned int current_residue,
-                    const MonomerDatabase& db)
+std::string get_residue_name(const std::string& monomer_label,
+                             ChainType polymer_chain_type,
+                             ChainType monomer_chain_type,
+                             const MonomerDatabase& db)
 {
-    std::string residue_name =
-        (chain_type == ChainType::PEPTIDE) ? "UNK" : "UNL";
-
-    auto pdb_code = db.getPdbCode(monomer_label, chain_type);
+    auto pdb_code = db.getPdbCode(monomer_label, monomer_chain_type);
     if (pdb_code) {
-        residue_name = *pdb_code;
-    } else if (three_character_codes.find(monomer_label) !=
-               three_character_codes.end()) {
-        residue_name = three_character_codes.at(monomer_label);
+        return *pdb_code;
     }
+    if (auto it = AMINO_ACID_THREE_LETTER_CODES.find(monomer_label);
+        it != AMINO_ACID_THREE_LETTER_CODES.end()) {
+        return it->second;
+    }
+    return polymer_chain_type == ChainType::PEPTIDE ? "UNK" : "UNL";
+}
 
+void setResidueInfo(RDKit::RWMol& new_monomer, const std::string& residue_name,
+                    unsigned int residue_number, char chain_id)
+{
     // Set PDB residue info on the atoms
     for (auto atom : new_monomer.atoms()) {
         auto* res_info = new RDKit::AtomPDBResidueInfo();
@@ -603,7 +584,7 @@ AttachmentMap addPolymer(RDKit::RWMol& atomistic_mol,
     // that should later be removed
     AttachmentMap attachment_point_map;
     auto chain = get_polymer(monomer_mol, polymer_id);
-    auto chain_type = getChainType(polymer_id);
+    auto polymer_chain_type = getChainType(polymer_id);
     bool sanitize = false;
 
     auto& db = MonomerDatabase::instance();
@@ -612,20 +593,31 @@ AttachmentMap addPolymer(RDKit::RWMol& atomistic_mol,
     for (const auto monomer_idx : chain.atoms) {
         auto monomer = monomer_mol.getAtomWithIdx(monomer_idx);
         auto monomer_label = monomer->getProp<std::string>(ATOM_LABEL);
-        auto monomer_info = db.getMonomerInfo(monomer_label, chain_type);
+        auto monomer_info =
+            db.getMonomerInfo(monomer_label, polymer_chain_type);
+        auto monomer_chain_type = polymer_chain_type;
 
         std::string smiles;
         if (monomer->getProp<bool>(SMILES_MONOMER)) {
             smiles = monomer_label;
         } else {
-            auto monomer_smiles =
-                db.getMonomerSmiles(monomer_label, chain_type);
-            if (!monomer_smiles) {
+            // For PEPTIDES and CHEM monomers try the other chain type
+            // in the monomerDB as a fallback.
+            if (!monomer_info.smiles &&
+                (polymer_chain_type == ChainType::CHEM ||
+                 polymer_chain_type == ChainType::PEPTIDE)) {
+                monomer_chain_type = polymer_chain_type == ChainType::CHEM
+                                         ? ChainType::PEPTIDE
+                                         : ChainType::CHEM;
+                monomer_info =
+                    db.getMonomerInfo(monomer_label, monomer_chain_type);
+            }
+            if (!monomer_info.smiles) {
                 throw std::out_of_range(fmt::format(
                     "Peptide Monomer {} not found in Monomer database",
                     monomer_label));
             }
-            smiles = *monomer_smiles;
+            smiles = *monomer_info.smiles;
         }
 
         std::unique_ptr<RDKit::RWMol> new_monomer(
@@ -677,9 +669,10 @@ AttachmentMap addPolymer(RDKit::RWMol& atomistic_mol,
             *new_monomer,
             monomer->getProp<bool>(SMILES_MONOMER) ? nullptr : &monomer_info,
             attachment_point_map, residue_number, atom_offset);
-        setResidueInfo(*new_monomer, monomer_label, residue_number, chain_id,
-                       chain_type, total_residue_count, db);
-        if (chain_type == ChainType::PEPTIDE) {
+        auto residue_name = get_residue_name(monomer_label, polymer_chain_type,
+                                             monomer_chain_type, db);
+        setResidueInfo(*new_monomer, residue_name, residue_number, chain_id);
+        if (polymer_chain_type == ChainType::PEPTIDE) {
             namePeptideBackbone(*new_monomer, attachment_point_map,
                                 residue_number, atom_offset);
         }

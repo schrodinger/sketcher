@@ -13,11 +13,6 @@ namespace sketcher
 ModularToolButton::ModularToolButton(QWidget* parent) :
     ToolButtonWithPopup(parent)
 {
-    connect(this, &QToolButton::clicked, this, [this]() {
-        if (m_enum_int == -1) {
-            showPopup();
-        }
-    });
 }
 
 void ModularToolButton::setPopupWidget(QWidget* popup)
@@ -53,26 +48,37 @@ void ModularToolButton::setEnumItem(int enum_int)
     }
 }
 
-void ModularToolButton::setUpdateAppearanceFromPopup(bool update)
+void ModularToolButton::setPopupEnabled(bool enabled)
 {
-    m_update_appearance_from_popup = update;
-    updateButton();
+    ToolButtonWithPopup::setPopupEnabled(enabled);
+    updateToolTip();
+}
+
+void ModularToolButton::updateToolTip()
+{
+    if (m_popup_wdg == nullptr) {
+        return;
+    }
+    auto popup = dynamic_cast<ModularPopup*>(m_popup_wdg);
+    auto tool_tip = popup->getToolTip(m_enum_int);
+    if (isPopupEnabled()) {
+        tool_tip += " – press & hold to change";
+    }
+    setToolTip(tool_tip);
 }
 
 void ModularToolButton::updateButton()
 {
-    if (m_popup_wdg == nullptr || !m_update_appearance_from_popup) {
+    if (m_popup_wdg == nullptr) {
         return;
     }
     auto popup = dynamic_cast<ModularPopup*>(m_popup_wdg);
     setIcon(popup->getIcon(m_enum_int));
     auto text = popup->getText(m_enum_int);
     setText(text);
-    setToolTip(popup->getToolTip(m_enum_int));
+    updateToolTip();
 
-    setStyleSheet(text.size() >= COMPACT_STYLE_MIN_LENGTH
-                      ? ATOM_ELEMENT_OR_MONOMER_COMPACT_STYLE
-                      : ATOM_ELEMENT_OR_MONOMER_STYLE);
+    setStyleSheet(get_atom_element_or_monomer_style(text.size()));
 }
 
 } // namespace sketcher

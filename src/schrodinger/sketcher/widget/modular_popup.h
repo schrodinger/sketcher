@@ -52,8 +52,8 @@ class SKETCHER_API ModularPopup : public SketcherViewWithWasmOutlineFix
     /**
      * @param enum_int An enum item integer associated with a button in this
      * widget
-     * @return The text assigned to the button corresponding to `enum_int`. If
-     * there is no such button, return the empty string
+     * @return The tooltip assigned to the button corresponding to `enum_int`.
+     * If there is no such button, return the empty string
      */
     QString getToolTip(int enum_int) const;
 

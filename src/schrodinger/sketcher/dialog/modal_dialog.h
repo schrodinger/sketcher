@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QPointer>
 #include <QVBoxLayout>
 
 #include "schrodinger/sketcher/definitions.h"
@@ -54,12 +55,27 @@ class SKETCHER_API ModalDialog : public QDialog
         }
     };
 
+    /**
+     * Cover the specified widget with a translucent haze whenever this dialog
+     * is visible. This makes the dialog stand out and makes it clear that the
+     * covered widget is blocked by the dialog.
+     *
+     * @param widget The widget to cover, or nullptr to remove the haze. The
+     * haze is a child of this widget, so it is destroyed along with the widget
+     * if the widget is destroyed before this dialog.
+     */
+    void setHazedWidget(QWidget* widget);
+
     QVBoxLayout* m_dlg_layout = nullptr;
     CustomTitleBar* m_title_bar = nullptr;
 
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
   private:
+    /// The haze covering the widget passed to setHazedWidget, if any
+    QPointer<QWidget> m_haze;
+
     // NOTE: modal dialogs that use `exec()` are problematic in the
     // WebAssembly (WASM) build, and will not return values. Explicitly enforce
     // dialogs inherited from this class to be modal and use show.

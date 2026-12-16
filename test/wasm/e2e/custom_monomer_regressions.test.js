@@ -12,9 +12,11 @@ import {
   expectCursor,
   expectDialog,
   getExportedHelm,
+  getRect,
   mouseClick,
   mouseDrag,
   pasteText,
+  pixelColor,
   place,
   point,
   redo,
@@ -38,6 +40,7 @@ import {
   defineCustom,
   expectAttachments,
   expectDrawingAttachments,
+  loadDatabase,
   openCustom,
   openMonomerSketcher,
 } from './monomer_helpers.js';
@@ -116,6 +119,104 @@ test.describe('Custom menu — SKETCH-2884 / SKETCH-2886', () => {
     await screenshotRegion(page, 'custom-base-menu.png', (await scene(page)).popup);
     await page.keyboard.press('Escape');
   });
+});
+
+test.describe('Background haze — SKETCH-2919', () => {
+  const HAZE = 'state:modal_dialog_haze';
+
+  /** The color of a pixel once black at 25% opacity is drawn over it */
+  function hazed(color) {
+    return color.map((value) => Math.round((value * 191) / 255));
+  }
+
+  /** Wait until the page shows a color within rounding of the expected one */
+  async function expectColor(page, pos, expected) {
+    await expect
+      .poll(async () => {
+        const color = await pixelColor(page, pos);
+        return Math.max(...color.map((value, i) => Math.abs(value - expected[i])));
+      })
+      .toBeLessThanOrEqual(2);
+  }
+
+  function contains(rect, pos) {
+    return (
+      pos.x >= rect.x &&
+      pos.x < rect.x + rect.width &&
+      pos.y >= rect.y &&
+      pos.y < rect.y + rect.height
+    );
+  }
+
+  for (const { action, setup, open, button } of [
+    {
+      action: 'Sketch Residue...',
+      setup: async () => {},
+      open: (page) => openCustom(page),
+      button: 'Cancel',
+    },
+    {
+      action: 'Edit Structure...',
+      setup: (page) => pasteText(page, 'PEPTIDE1{A.G}$$$$V2.0'),
+      open: async (page) => {
+        await contextMenuAction(page, 'atom:0', 'Edit Structure...');
+        await expectDialog(page, 'Edit Selected Peptide Residue');
+      },
+      button: 'OK',
+    },
+  ]) {
+    test(`${action} hazes the main Sketcher until ${button} closes the dialog`, async ({
+      page,
+    }) => {
+      await setup(page);
+      await expect.poll(() => dialogTitle(page)).toBe(null);
+      expect(await getRect(page, HAZE)).toBeNull();
+      // Record the unhazed colors of the main View's corners, which are blank
+      const view = await requireRect(page, 'widget:view');
+      const inset = 8;
+      const corners = [];
+      for (const x of [view.x + inset, view.x + view.width - inset]) {
+        for (const y of [view.y + inset, view.y + view.height - inset]) {
+          corners.push({ pos: { x, y }, color: await pixelColor(page, { x, y }) });
+        }
+      }
+
+      await open(page);
+      // The haze covers the entire Sketcher, which fills the page
+      const viewport = page.viewportSize();
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...viewport, visible: true });
+
+      // The haze follows the Sketcher when the canvas is resized
+      const smaller = { width: viewport.width - 100, height: viewport.height - 60 };
+      await page.setViewportSize(smaller);
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...smaller, visible: true });
+      await page.setViewportSize(viewport);
+      await expect
+        .poll(() => getRect(page, HAZE))
+        .toMatchObject({ x: 0, y: 0, ...viewport, visible: true });
+
+      // The haze darkens the main View outside of the dialog...
+      const dialog = await requireRect(page, 'dialog:title');
+      const outside = corners.find(({ pos }) => !contains(dialog, pos));
+      expect(outside).toBeDefined();
+      await expectColor(page, outside.pos, hazed(outside.color));
+      // ...but the dialog is drawn on top of the haze, so its own blank View
+      // isn't darkened. While the dialog is open, "widget:view" is its View.
+      const dialogView = await requireRect(page, 'widget:view');
+      const insideDialog = { x: dialogView.x + inset, y: dialogView.y + inset };
+      expect(contains(dialog, insideDialog)).toBe(true);
+      await expectColor(page, insideDialog, outside.color);
+
+      await closeDialog(page, button);
+      await expect.poll(() => dialogTitle(page)).toBe(null);
+      await expect.poll(() => getRect(page, HAZE)).toBeNull();
+      await expectColor(page, outside.pos, outside.color);
+    });
+  }
 });
 
 test.describe('Custom structure creation', () => {
@@ -303,5 +404,74 @@ test.describe('Existing structure editing — SKETCH-2826 / SKETCH-2886', () => 
     await closeDialog(page);
     expect((await waitAtoms(page, 2)).map((atom) => atom.label)).toEqual(['***', 'G']);
     expect(await getExportedHelm(page)).toMatch(/\]\.G\}/);
+  });
+});
+
+test.describe('Structures that match a database monomer — SKETCH-2869', () => {
+  const ALANINE = '*N[C@@H](C)C(=O)* |$_R1;;;;;;_R2$|';
+  const D_ALANINE = '*N[C@H](C)C(=O)* |$_R1;;;;;;_R2$|';
+  // Aib is only in mixed_monomers.json, not in the core monomer database
+  const AIB = '*NC(C)(C)C(=O)* |$_R1;;;;;;;_R2$|';
+
+  async function expectChecked(page, name, checked) {
+    await expect.poll(async () => (await widgetState(page, name)).checked).toBe(checked);
+  }
+
+  for (const [name, smiles, symbol, helm] of [
+    ['alanine', ALANINE, 'A', 'PEPTIDE1{A}$$$$V2.0'],
+    ['D-alanine', D_ALANINE, 'dA', 'PEPTIDE1{[dA]}$$$$V2.0'],
+  ]) {
+    test(`sketching ${name} activates ${symbol} through the Ala button`, async ({ page }) => {
+      // Ala is the default tool, so start from another one
+      await clickWidget(page, 'gly_btn');
+      await expectChecked(page, 'gly_btn', true);
+      await defineCustom(page, 'peptide', smiles);
+      await expectChecked(page, 'ala_btn', true);
+      expect((await widgetState(page, 'ala_btn')).text).toBe(symbol);
+      expect((await widgetState(page, 'custom_monomer_btn')).checked).toBe(false);
+      expect((await widgetState(page, 'monomer_db_last_used_btn')).checked).toBe(false);
+      await place(page);
+      expect((await waitAtoms(page, 1)).map((atom) => atom.label)).toEqual([symbol]);
+      expect(await getExportedHelm(page)).toBe(helm);
+    });
+  }
+
+  test('sketching a custom database monomer activates it through the Monomer Database button', async ({
+    page,
+  }) => {
+    await loadDatabase(page, 'mixed_monomers.json');
+    await defineCustom(page, 'peptide', AIB);
+    await expectChecked(page, 'monomer_db_last_used_btn', true);
+    expect((await widgetState(page, 'monomer_db_last_used_btn')).text).toBe('Aib');
+    expect((await widgetState(page, 'custom_monomer_btn')).checked).toBe(false);
+    await place(page);
+    expect((await waitAtoms(page, 1)).map((atom) => atom.label)).toEqual(['Aib']);
+    expect(await getExportedHelm(page)).toBe('PEPTIDE1{[Aib]}$$$$V2.0');
+  });
+
+  test('accepting a database structure mutates the selection to that monomer in one undo step', async ({
+    page,
+  }) => {
+    await pasteText(page, 'PEPTIDE1{G.G}$$$$V2.0');
+    await selectAll(page);
+    await defineCustom(page, 'peptide', ALANINE);
+    await expect
+      .poll(async () => (await scene(page)).atoms.map((atom) => atom.label))
+      .toEqual(['A', 'A']);
+    expect(await getExportedHelm(page)).toBe('PEPTIDE1{A.A}$$$$V2.0');
+    await undo(page);
+    expect(await getExportedHelm(page)).toBe('PEPTIDE1{G.G}$$$$V2.0');
+  });
+
+  test('accepting an unchanged native structure in the editor keeps the native monomer', async ({
+    page,
+  }) => {
+    await pasteText(page, 'PEPTIDE1{A.G}$$$$V2.0');
+    await contextMenuAction(page, 'atom:0', 'Edit Structure...');
+    await expectDialog(page, 'Edit Selected Peptide Residue');
+    await closeDialog(page);
+    await expect.poll(() => dialogTitle(page)).toBe(null);
+    expect((await waitAtoms(page, 2)).map((atom) => atom.label)).toEqual(['A', 'G']);
+    expect(await getExportedHelm(page)).toBe('PEPTIDE1{A.G}$$$$V2.0');
   });
 });

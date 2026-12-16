@@ -5,7 +5,6 @@
 #include <QBuffer>
 #include <QFontMetricsF>
 #include <QGraphicsScene>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QSvgGenerator>
 
@@ -15,8 +14,8 @@
 #include "schrodinger/sketcher/image_constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/scene_utils.h"
+#include "schrodinger/sketcher/model/monomer_database_filter.h"
 #include "schrodinger/sketcher/rdkit/mol_update.h"
-#include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -24,12 +23,12 @@
 namespace
 {
 /**
- * For SMILES monomers, we generate tool tips containing atomistic images. Even
- * though these images are vector-based SVGs, they are become aliased when
- * rendered unless we increase the "resolution" of the image. (Presumably, the
- * Qt internals use the SVG's resolution to rasterize the image before
- * displaying it.) This constant controls the ratio of SVG "pixels" to tool tip
- * pixels.
+ * For SMILES monomers and non-native Monomer DB monomers, we generate tool tips
+ * containing atomistic images. Even though these images are vector-based SVGs,
+ * they are become aliased when rendered unless we increase the "resolution" of
+ * the image. (Presumably, the Qt internals use the SVG's resolution to
+ * rasterize the image before displaying it.) This constant controls the ratio
+ * of SVG "pixels" to tool tip pixels.
  */
 const int TOOL_TIP_OVERSAMPLING_RATIO = 2;
 } // namespace
@@ -53,23 +52,19 @@ AbstractMonomerItem::AbstractMonomerItem(
 }
 
 /**
- * @return the tool tip for a SMILES monomer containing the given SMILES string.
- * The tool tip will contain an image of the molecule as a base64-encoded SVG
- * that can be rendered by QToolTip.
+ * @return an HTML image tag containing a picture of the given SMILES string as
+ * a base64-encoded SVG that can be rendered by QToolTip, or an empty string if
+ * the SMILES can't be parsed or rendered
  */
-static QString get_tool_tip_containing_smiles_image(
-    const std::string& smiles, const Fonts& fonts,
-    const AtomDisplaySettings* const atom_display_settings,
-    const BondDisplaySettings* const bond_display_settings,
-    const bool is_dark_mode)
+static QString
+get_structure_image_html(const std::string& smiles, const Fonts& fonts,
+                         const AtomDisplaySettings* const atom_display_settings,
+                         const BondDisplaySettings* const bond_display_settings,
+                         const bool is_dark_mode)
 {
     // convert the SMILES string to an RDKit molecule
-    boost::shared_ptr<RDKit::RWMol> smiles_mol;
-    try {
-        smiles_mol = rdkit_extensions::to_rdkit(
-            smiles, rdkit_extensions::Format::EXTENDED_SMILES);
-        prepare_mol(*smiles_mol);
-    } catch (...) {
+    auto smiles_mol = get_prepared_mol_from_smiles(smiles);
+    if (smiles_mol == nullptr) {
         // if we can't parse the SMILES, then leave the tool tip empty
         return QString();
     }
@@ -132,21 +127,75 @@ static QString get_tool_tip_containing_smiles_image(
              image_bytes.toBase64());
 }
 
+bool should_show_monomer_db_tool_tip(const rdkit_extensions::MonomerInfo& info)
+{
+    // MonomerDatabase::getMonomerInfo returns only the symbol and polymer type
+    // for monomers that aren't in the database, and SMILES is a required field
+    // for monomers that are
+    return info.smiles.has_value() && !is_native_monomer(info);
+}
+
+QString get_monomer_db_tool_tip_text(const rdkit_extensions::MonomerInfo& info)
+{
+    auto text = QString::fromStdString(info.symbol.value_or(""));
+    auto name = QString::fromStdString(info.name.value_or(""));
+    if (!name.isEmpty()) {
+        text += ": " + name;
+    }
+    auto natural_analog = get_natural_analog_display_text(info);
+    if (!natural_analog.empty()) {
+        text +=
+            QString(" (%1 analog)").arg(QString::fromStdString(natural_analog));
+    }
+    return text;
+}
+
 void AbstractMonomerItem::updateCachedData()
 {
     prepareGeometryChange();
+    // The tool tip may depend on data that just changed, so clear it.
+    // ensureToolTipPopulated() will regenerate it when it's next needed.
+    m_tool_tip_populated = false;
+    setToolTip(QString());
+}
+
+void AbstractMonomerItem::ensureToolTipPopulated()
+{
+    if (!m_tool_tip_populated) {
+        setToolTip(generateToolTip());
+        m_tool_tip_populated = true;
+    }
+}
+
+QString AbstractMonomerItem::generateToolTip() const
+{
+    auto get_image = [this](const std::string& smiles) {
+        return get_structure_image_html(
+            smiles, m_fonts, m_atom_display_settings, m_bond_display_settings,
+            m_is_dark_mode);
+    };
+
     bool is_smiles_monomer = false;
     m_atom->getPropIfPresent(SMILES_MONOMER, is_smiles_monomer);
-    QString tool_tip;
     if (is_smiles_monomer) {
         auto smiles = m_atom->getMonomerInfo()->getResidueName();
-        if (!smiles.empty()) {
-            tool_tip = get_tool_tip_containing_smiles_image(
-                smiles, m_fonts, m_atom_display_settings,
-                m_bond_display_settings, m_is_dark_mode);
-        }
+        return smiles.empty() ? QString() : get_image(smiles);
     }
-    setToolTip(tool_tip);
+
+    auto& monomer_db = rdkit_extensions::MonomerDatabase::instance();
+    auto info = monomer_db.getMonomerInfo(
+        get_monomer_res_name(m_atom), rdkit_extensions::getChainType(*m_atom));
+    if (!should_show_monomer_db_tool_tip(info)) {
+        return QString();
+    }
+    auto text = get_monomer_db_tool_tip_text(info);
+    auto image = get_image(*info.smiles);
+    if (image.isEmpty()) {
+        // QToolTip will display this as plain text, so it mustn't be escaped
+        return text;
+    }
+    return QString("<p align='center'>%1<br>%2</p>")
+        .arg(image, text.toHtmlEscaped());
 }
 
 void AbstractMonomerItem::paint(QPainter* painter,
@@ -160,44 +209,13 @@ void AbstractMonomerItem::paint(QPainter* painter,
     painter->setFont(m_main_label_font);
 
     if (m_main_label_is_truncated) {
-        QPainterPath text_path;
-        text_path.addText(m_main_label_left_baseline, m_main_label_font,
-                          m_main_label_fade_text);
-
-        // Start the gradient at the last character used to size the label.
-        // Subtracting its advance from the shortened label's advance preserves
-        // the kerning Qt applies before that character.
-        const QFontMetricsF metrics(m_main_label_font, painter->device());
-        const auto fade_start_character = m_main_label_text.right(1);
-        const auto fade_start_character_x =
-            m_main_label_left_baseline.x() +
-            metrics.horizontalAdvance(m_main_label_text) -
-            metrics.horizontalAdvance(fade_start_character);
-        QPainterPath fade_start_character_path;
-        fade_start_character_path.addText(
-            QPointF(fade_start_character_x, m_main_label_left_baseline.y()),
-            m_main_label_font, fade_start_character);
-        const auto fade_start_x =
-            fade_start_character_path.boundingRect().left();
-
-        // Intersect the glyph outlines explicitly rather than relying only on
-        // the painter clip. This ensures that SVG output also truncates the
-        // additional character at the monomer boundary.
-        const auto clipped_text_path = text_path.intersected(m_border_path);
-        const auto fade_end_x = clipped_text_path.boundingRect().right();
-
-        const auto color = m_main_label_pen.color();
-        auto faded_color = color;
-        faded_color.setAlpha(0);
-
-        QLinearGradient gradient(fade_start_x, 0.0, fade_end_x, 0.0);
-        gradient.setColorAt(0.0, color);
-        gradient.setColorAt(1.0, faded_color);
-
         // The item is sized and the text is centered using the shortened
-        // label, so the explicitly intersected path makes the extra character
-        // visibly truncated in the right-side padding.
-        painter->fillPath(clipped_text_path, QBrush(gradient));
+        // label, so the clipped path makes the extra character visibly
+        // truncated in the right-side padding.
+        paint_text_with_fade_out(*painter, m_main_label_text,
+                                 m_main_label_fade_text,
+                                 m_main_label_left_baseline, m_main_label_font,
+                                 m_main_label_pen.color(), m_border_path);
 
         // Ensure that the clipped glyph never paints over the border.
         painter->setPen(m_border_pen);
@@ -252,23 +270,7 @@ void AbstractMonomerItem::setMainLabelText(const std::string& text)
     const auto full_text = QString::fromStdString(text);
     m_main_label_text = elide_text(text);
     m_main_label_is_truncated = m_main_label_text != full_text;
-    m_main_label_fade_text = m_main_label_is_truncated
-                                 ? full_text.left(MAX_MONOMER_LABEL_LENGTH + 1)
-                                 : m_main_label_text;
-}
-
-QString elide_text(const std::string& text)
-{
-    auto qtext = QString::fromStdString(text);
-    // A label with one character beyond MAX_MONOMER_LABEL_LENGTH fits without
-    // suggesting that more text follows. For longer labels, crop at
-    // MAX_MONOMER_LABEL_LENGTH so the additional character can provide the
-    // fade-out at the monomer boundary.
-    if (qtext.length() > MAX_MONOMER_LABEL_LENGTH + 1) {
-        return qtext.left(MAX_MONOMER_LABEL_LENGTH);
-    } else {
-        return qtext;
-    }
+    m_main_label_fade_text = get_fade_out_text(full_text);
 }
 
 bool is_standard_nucleotide(const std::string& res_name)
@@ -433,15 +435,6 @@ QColor get_color_for_monomer(
     }
 
     return default_color;
-}
-
-QPointF center_text_in_rect(const QString& text, const QFontMetricsF& fm,
-                            const QRectF& rect)
-{
-    auto text_rect = fm.tightBoundingRect(text);
-    auto text_rect_origin_loc = -text_rect.bottomLeft();
-    text_rect.moveCenter(rect.center());
-    return text_rect.bottomLeft() + text_rect_origin_loc;
 }
 
 } // namespace sketcher

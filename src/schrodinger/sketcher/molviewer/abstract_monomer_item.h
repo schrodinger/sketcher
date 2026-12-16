@@ -13,6 +13,7 @@
 #include "schrodinger/sketcher/definitions.h"
 #include "schrodinger/sketcher/molviewer/abstract_atom_or_monomer_item.h"
 #include "schrodinger/sketcher/molviewer/monomer_constants.h"
+#include "schrodinger/sketcher/molviewer/monomer_label_text.h"
 #include "schrodinger/sketcher/molviewer/fonts.h"
 
 namespace RDKit
@@ -25,7 +26,8 @@ namespace schrodinger
 namespace rdkit_extensions
 {
 enum class ChainType;
-}
+struct MonomerInfo;
+} // namespace rdkit_extensions
 
 namespace sketcher
 {
@@ -46,6 +48,16 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
                         QGraphicsItem* parent = nullptr);
 
     void updateCachedData() override;
+
+    /**
+     * Ensure that this monomer's tool tip has been set.
+     *
+     * After an updateCachedData() call, QGraphicsItem::toolTip() will be empty
+     * until this method is called, as tool tips are populated on demand (see
+     * Scene::helpEvent).  This avoids any delays from rendering all tool tips
+     * immediately following every update
+     */
+    void ensureToolTipPopulated();
 
     /**
      * Replace the monomer-specific colors with the given colors.
@@ -94,6 +106,15 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
     // text (i.e. what we should pass to the QPainter in order to center the
     // main label)
     QPointF m_main_label_left_baseline;
+    // Whether the tool tip has been set since the last call to
+    // updateCachedData()
+    bool m_tool_tip_populated = false;
+
+    /**
+     * @return a newly generated tool tip for this monomer. See
+     * ensureToolTipPopulated().
+     */
+    QString generateToolTip() const;
 
     /**
      * @return the number scaled the same as the current font setting. For
@@ -110,12 +131,22 @@ class SKETCHER_API AbstractMonomerItem : public AbstractAtomOrMonomerItem
 };
 
 /**
- * Return labels containing at most one character beyond
- * MAX_MONOMER_LABEL_LENGTH unchanged. Crop longer labels to
- * MAX_MONOMER_LABEL_LENGTH so one additional character can be painted as the
- * faded truncation character.
+ * @return whether a monomer should show a Monomer DB tool tip (i.e. an image of
+ * its structure along with its symbol, name and natural analog). This is true
+ * for any non-native monomer.
+ * @param info the monomer's Monomer DB entry, as returned by
+ * MonomerDatabase::getMonomerInfo
  */
-SKETCHER_API QString elide_text(const std::string& text);
+SKETCHER_API bool
+should_show_monomer_db_tool_tip(const rdkit_extensions::MonomerInfo& info);
+
+/**
+ * @return the text to display below the structure image in a Monomer DB tool
+ * tip, e.g. "dA: D-Alanine (A analog)". The text isn't HTML-escaped.
+ * @param info the monomer's Monomer DB entry
+ */
+SKETCHER_API QString
+get_monomer_db_tool_tip_text(const rdkit_extensions::MonomerInfo& info);
 
 /**
  * Return the residue name of the given monomer
@@ -218,29 +249,6 @@ SKETCHER_API QColor get_color_for_monomer(
     const std::string& res_name, rdkit_extensions::ChainType chain_type,
     const std::unordered_map<std::string, QColor>& color_by_res_name,
     const QColor& default_color);
-
-/**
- * Determine the coordinates of the left end of the base line required to center
- * the specified text in the given rectangle. In other words, figure out what
- * point to pass to QPainter::drawText(QPointF, QString) in order to center the
- * text.
- * @param text The text to center
- * @param fm The font metrics for the font that will be used to render the text
- * @param rect The rectangle to center the text in
- * @return The base line coordinate
- * @note If we instead painted our text by calling QPainter::drawText(rect,
- * Qt::AlignCenter, text), then the vertical centering would be based on the
- * height of a "typical" letter (i.e. cap height / 2), *not* the height of the
- * actual text to be rendered. This is particularly noticeable with the capital
- * Q for a glutamine monomer, where the descender (i.e. the bottom bit of the
- * letter that sits below the baseline) is completely ignored for centering
- * purposes. With large font sizes, this leads to the descender sticking out of
- * the monomer's shape even though there's a fair bit of empty space above the
- * letter. This function avoids that problem by centering the text using the
- * actual size of the letters.
- */
-QPointF center_text_in_rect(const QString& text, const QFontMetricsF& fm,
-                            const QRectF& rect);
 
 } // namespace sketcher
 } // namespace schrodinger

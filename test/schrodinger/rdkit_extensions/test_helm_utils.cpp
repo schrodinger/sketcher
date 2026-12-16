@@ -22,6 +22,7 @@ using schrodinger::rdkit_extensions::get_atoms_in_polymer_chains;
 using schrodinger::rdkit_extensions::get_interpolymer_connections;
 using schrodinger::rdkit_extensions::get_polymer;
 using schrodinger::rdkit_extensions::is_polymer_annotation_s_group;
+using schrodinger::rdkit_extensions::toMonomerSequence;
 
 namespace bdata = boost::unit_test::data;
 
@@ -125,6 +126,76 @@ BOOST_DATA_TEST_CASE(TestGetPolymerIgnoresEmptyPolymerAnnotationSGroup,
     BOOST_TEST(peptide2.atoms == expected_peptide2_atoms);
     BOOST_TEST(peptide2.bonds == expected_peptide2_bonds);
     BOOST_TEST(peptide2.annotation == "Beta");
+}
+
+BOOST_DATA_TEST_CASE(TestToMonomerSequence,
+                     bdata::make(std::vector<std::string>{
+                         "PEPTIDE1{A.C.D}$$$$V2.0",
+                         "PEPTIDE1{A.[Aib].D}$$$$V2.0",
+                         "PEPTIDE1{A.C}|PEPTIDE2{[Aib].E}$$$$V2.0",
+                         "PEPTIDE1{A.C}|PEPTIDE2{[Aib].E}$$$$V2.0",
+                         "RNA1{R(A)P.[dR](C)P.R(G)}$$$$V2.0",
+                         "RNA1{[dR](A)P.[dR](C)P.[dR](T)}$$$$V2.0",
+                         "RNA1{R(A)P.R([5meC])P.R(G)}$$$$V2.0",
+                         "PEPTIDE1{A.C}|RNA1{R(G)P.R(U)}$$$$V2.0",
+                         "PEPTIDE1{A.C}|RNA1{R(G)P.R(U)}$$$$V2.0",
+                     }) ^
+                         bdata::make(std::vector<std::string>{
+                             "PEPTIDE1",
+                             "PEPTIDE1",
+                             "PEPTIDE1",
+                             "PEPTIDE2",
+                             "RNA1",
+                             "RNA1",
+                             "RNA1",
+                             "PEPTIDE1",
+                             "RNA1",
+                         }) ^
+                         bdata::make(std::vector<std::string>{
+                             "ACD",
+                             "AXD",
+                             "AC",
+                             "XE",
+                             "ACG",
+                             "ACT",
+                             "ANG",
+                             "AC",
+                             "GU",
+                         }),
+                     input_helm, polymer_id, expected_sequence)
+{
+    auto mol = helm_to_rdkit(input_helm);
+    BOOST_TEST(toMonomerSequence(*mol, polymer_id) == expected_sequence);
+}
+
+BOOST_DATA_TEST_CASE(TestToMonomerSequenceUnsupportedPolymer,
+                     bdata::make(std::vector<std::string>{
+                         "CHEM1{*}$$$$V2.0",
+                         "BLOB1{BEAD}$$$$V2.0",
+                     }) ^ bdata::make(std::vector<std::string>{
+                              "CHEM1",
+                              "BLOB1",
+                          }),
+                     input_helm, polymer_id)
+{
+    auto mol = helm_to_rdkit(input_helm);
+    BOOST_CHECK_THROW(std::ignore = toMonomerSequence(*mol, polymer_id),
+                      std::invalid_argument);
+}
+
+BOOST_DATA_TEST_CASE(TestToMonomerSequenceUnlabeledAtom,
+                     bdata::make(std::vector<std::string>{
+                         "PEPTIDE1{A'3'}$$$$V2.0",
+                         "RNA1{R(A)P.R(C)P.(R(T)P)'2'}$$$$V2.0",
+                     }) ^ bdata::make(std::vector<std::string>{
+                              "PEPTIDE1",
+                              "RNA1",
+                          }),
+                     input_helm, polymer_id)
+{
+    auto mol = helm_to_rdkit(input_helm);
+    BOOST_CHECK_THROW(std::ignore = toMonomerSequence(*mol, polymer_id),
+                      std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_SUITE(TestPolymerExtraction)

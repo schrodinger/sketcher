@@ -112,6 +112,9 @@ class SKETCHER_API SketcherWidget : public QWidget
     /**
      * @param text serialized molecule/reaction to load into the sketcher
      * @param format specified format of the input text
+     *
+     * @note inline SMILES monomers in the text that are equivalent to a monomer
+     * from the monomer database are first converted to that database monomer.
      */
     void addFromString(const std::string& text,
                        rdkit_extensions::Format format =
@@ -166,9 +169,10 @@ class SKETCHER_API SketcherWidget : public QWidget
     void setRenderOptions(const RenderOptions& options);
 
     /**
-     * Set whether the "Load Monomer Database..." menu item is visible. This
-     * should be hidden when the monomer database is supplied by the host
-     * application (e.g. from a monomer service).
+     * Set whether the "Load Monomer Database..." menu item and the Monomer
+     * Database popup's "Load Database..." (or "Update Database...") link are
+     * visible. These should be hidden when the monomer database is supplied by
+     * the host application (e.g. from a monomer service).
      */
     void setLoadMonomerDatabaseVisible(const bool visible);
 
@@ -538,11 +542,12 @@ class SKETCHER_API SketcherWidget : public QWidget
      * @param has_targets whether this shortcut will operate on a specific
      * subset of model objects
      * @param kv_pair SketcherModel key and value to set if there is currently
-     * no workspace selection
-     * @param kv_pairs SketcherModel kays and values to ping if has_targets is
-     * true
-     * @param targets the model objects to apply kV_pairs (and kv_pair if
-     * there's a selection) to
+     * no workspace selection, and to apply to targets if has_targets is true
+     * @param kv_pairs additional SketcherModel keys and values to set if there
+     * is currently no workspace selection. If there is a selection, only
+     * MONOMER_TOOL_TYPE (if present) will be set, which switches the side bar
+     * page without switching tools.
+     * @param targets the model objects to apply kv_pair to
      */
     void updateModelForKeyboardShortcut(
         const bool has_targets, const std::pair<ModelKey, QVariant>& kv_pair,
@@ -570,6 +575,20 @@ class SKETCHER_API SketcherWidget : public QWidget
     bool handleAtomisticKeyboardShortcuts(QKeyEvent* event,
                                           const QPointF& cursor_pos,
                                           const ModelObjsByType& targets);
+
+    /**
+     * Process keyboard shortcuts when the monomeric tools are active. If the
+     * selected or hovered monomers are all amino acids or all nucleic acids,
+     * then the key press is interpreted for that type of monomer, and the side
+     * bar is switched to the matching page if needed. Otherwise, the key press
+     * is interpreted for the current side bar page.
+     *
+     * @note see handleCommonKeyboardShortcuts for param documentation
+     */
+    bool handleMonomericKeyboardShortcuts(QKeyEvent* event,
+                                          const QPointF& cursor_pos,
+                                          const ModelObjsByType& targets);
+
     /**
      * Process keyboard shortcuts when the monomeric amino acid tools are active
      *
@@ -651,6 +670,9 @@ class SKETCHER_API SketcherWidget : public QWidget
     /**
      * Attempt to add the given text to the MolModel instance. See
      * add_mol_or_reaction_to_mol_model in mol_model.h for param documentation.
+     *
+     * @note Any inline SMILES monomers that are equivalent to a monomer from
+     * the monomer database are replaced with that database monomer.
      *
      * @throw std::exception in any of the following scenarios:
      *   - the text cannot be interpretted as the specified format

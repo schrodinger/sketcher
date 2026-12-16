@@ -1,0 +1,112 @@
+diff --git a/External/RingFamilies/CMakeLists.txt b/External/RingFamilies/CMakeLists.txt
+index af08c0e4c..830fa70a1 100644
+--- a/External/RingFamilies/CMakeLists.txt
++++ b/External/RingFamilies/CMakeLists.txt
+@@ -17,6 +17,14 @@ else()
+     message("-- Found RingDecomposerLib source in ${URFLIB_DIR}")
+ endif()
+ 
++execute_process(COMMAND patch -p1 -i
++    "${CMAKE_CURRENT_SOURCE_DIR}/rdl_memory_limit.patch"
++    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/RingDecomposerLib"
++    RESULT_VARIABLE patch_result)
++if(NOT "${patch_result}" STREQUAL "0")
++    message(FATAL_ERROR "Failed to apply memory limiting patch to RingDecomposerLib")
++endif()
++
+ # Override the C qsort function: the C spec does not make any guarantees about the implementation
+ # or stability of qsort (it doesn't even have to implement quicksort!), and this causes URF
+ # to yield different SSSR results on different platforms.
+diff --git a/External/RingFamilies/rdl_memory_limit.patch b/External/RingFamilies/rdl_memory_limit.patch
+new file mode 100644
+index 000000000..a4bab9f43
+--- /dev/null
++++ b/External/RingFamilies/rdl_memory_limit.patch
+@@ -0,0 +1,87 @@
++diff --git a/src/RingDecomposerLib/RDLcycleFams.c b/src/RingDecomposerLib/RDLcycleFams.c
++index cbb0f76..677bb9b 100644
++--- a/src/RingDecomposerLib/RDLcycleFams.c
+++++ b/src/RingDecomposerLib/RDLcycleFams.c
++@@ -27,6 +27,17 @@
++ #include "RDLapsp.h"
++ #include "RDLgraph.h"
++ 
+++/* Give up on a BCC when candidate prototypes (nofFams * E bytes) plus the
+++   URF relation matrices (sum over cycle sizes of candidates^2 bytes) exceed
+++   this, RDL_calculate then returns NULL instead of exhausting memory.
+++   0 means unlimited. Value is hardcoded, since passing this as a build flag
+++   requires additional changes to the build system.
+++*/
+++#ifndef RDL_MAX_CYCLE_FAMILY_BYTES
+++// Value suggested by Sasha.
+++#define RDL_MAX_CYCLE_FAMILY_BYTES 268435456
+++#endif
+++
++ /** returns 1 if the intersection of P(r,y) and P(r,z) is equal to {r};
++ 0 otherwise */
++ static int RDL_pathsShareOnlyStart(unsigned r, unsigned y, unsigned z, RDL_graph *gra, RDL_sPathInfo *spi)
++@@ -170,7 +181,11 @@ static void RDL_vismara(RDL_cfURF *rc, RDL_graph *gra, RDL_sPathInfo *spi)
++   unsigned rv,yv,zv,pv,qv; /*variables as in Vismara's algorithm, extended by a 'v'*/
++   unsigned *evenCand; /*'S' in Vismara's algorithm*/
++   unsigned nofCandidates = 0;
+++  unsigned *sizeCount; /*candidates per cycle size, cycle size <= 2V*/
+++  size_t relBytes = 0; /*URF relation matrices: sum of sizeCount^2*/
+++  unsigned w = 0;
++   evenCand = malloc(gra->V * sizeof(*evenCand));
+++  sizeCount = calloc(2 * gra->V + 3, sizeof(*sizeCount));
++ 
++   for(rv = 0; rv < gra->V; ++rv) {
++     for(yv = 0; yv < gra->V; ++yv) {
++@@ -191,6 +206,10 @@ static void RDL_vismara(RDL_cfURF *rc, RDL_graph *gra, RDL_sPathInfo *spi)
++                 && RDL_pathsShareOnlyStart(rv, yv, zv, gra, spi) == 1) {
++               /*add odd cycle rv-yv rv-zv zv-yv*/
++               RDL_addOdd(rv, yv, zv, gra, spi, rc);
+++              /*(c+1)^2 - c^2 = 2c + 1*/
+++              w = spi->dist[rv][yv] + spi->dist[rv][zv] + 1;
+++              relBytes += 2 * (size_t)sizeCount[w] + 1;
+++              ++sizeCount[w];
++             }
++             /*to fill dPaths in sPathInfo with the edges to r*/
++             if(spi->dist[rv][zv] == 1) {
++@@ -206,6 +225,9 @@ static void RDL_vismara(RDL_cfURF *rc, RDL_graph *gra, RDL_sPathInfo *spi)
++             if((RDL_pathsShareOnlyStart(rv, pv, qv, gra, spi) == 1)) {
++               /*add even cycle rv-pv rv-qv pv-yv-qv*/
++               RDL_addEven(rv, pv, yv, qv, gra, spi, rc);
+++              w = spi->dist[rv][pv] + spi->dist[rv][qv] + 2;
+++              relBytes += 2 * (size_t)sizeCount[w] + 1;
+++              ++sizeCount[w];
++             }
++           }
++         }
++@@ -214,11 +236,31 @@ static void RDL_vismara(RDL_cfURF *rc, RDL_graph *gra, RDL_sPathInfo *spi)
++           pv = evenCand[i];
++           RDL_addEdge(spi->dPaths[rv], yv, pv);
++         }
+++        /*too many candidates: free them, RDL_findCycleFams returns NULL*/
+++        if(RDL_MAX_CYCLE_FAMILY_BYTES && rc->fams &&
+++            (size_t)rc->nofFams * gra->E + relBytes >
+++            (size_t)RDL_MAX_CYCLE_FAMILY_BYTES) {
+++          RDL_writeToStderr(RDL_ERROR, "Cycle families too large (%u candidates "
+++              "x %u edges + %lu relation bytes > RDL_MAX_CYCLE_FAMILY_BYTES "
+++              "%lu)\n", rc->nofFams, gra->E, (unsigned long)relBytes,
+++              (unsigned long)RDL_MAX_CYCLE_FAMILY_BYTES);
+++          for(i = 0; i < rc->nofFams; ++i) {
+++            free(rc->fams[i]->prototype);
+++            free(rc->fams[i]);
+++          }
+++          free(rc->fams);
+++          rc->fams = NULL;
+++          rc->nofFams = 0;
+++          free(evenCand);
+++          free(sizeCount);
+++          return;
+++        }
++       }
++     }
++   }
++ 
++   free(evenCand);
+++  free(sizeCount);
++ }
++ 
++ static int RDL_cycleFamsComp(const void *cf1, const void *cf2)

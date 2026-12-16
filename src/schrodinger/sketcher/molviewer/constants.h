@@ -45,6 +45,11 @@ constexpr int MAX_UNPAIRED_E = 4;
 // bonds
 const std::string USER_COLOR = "USER_COLOR";
 
+// the name of the rdkit property that holds user-defined annotation text for
+// atoms. Unlike _displayLabel, which replaces the atom's main label, this text
+// is drawn as a small, additional label next to the atom.
+const std::string USER_ANNOTATION = "USER_ANNOTATION";
+
 // The default bond length as defined by RDKit
 const float BOND_LENGTH = RDDepict::BOND_LEN;
 
@@ -161,6 +166,18 @@ const qreal MAX_SMARTS_LABEL_LENGTH = 1.2 * BOND_LENGTH * VIEW_SCALE;
 // leave between the end of the bond and the start of the atom label
 const qreal ATOM_LABEL_MARGIN = 4.0;
 
+// The width of the highlighting margin around the smaller components of an atom
+// label, i.e. everything other than the main label and the H label (e.g. H
+// counts, charges, isotopes, and stereo labels). This is smaller than
+// ATOM_LABEL_MARGIN so that the highlighting (and therefore the clickable
+// region) of these small labels doesn't cover too much of the neighboring
+// bonds. Note that this value must be at least
+//     ATOM_LABEL_HIGHLIGHTING_CORNER_RADIUS * (1 - 1/sqrt(2))
+// (which is ~2.34 when ATOM_LABEL_HIGHLIGHTING_CORNER_RADIUS is 8.0).
+// Otherwise, the rounded corners of the highlighting can clip the corner of a
+// label.
+const qreal ATOM_MINOR_LABEL_MARGIN = 2.5;
+
 // By how many pixels should we shorten each end of the inner line of a double
 // or aromatic bond (e.g. the line that's drawn on the inside of the ring)
 const qreal DOUBLE_BOND_INNER_LINE_SHORTENING = 6.0;
@@ -240,6 +257,30 @@ const qreal FRAGMENT_CURSOR_HINT_BOND_SPACING = 12.0;
 // the distance between the (circle circumscribed to the) stereo annotation and
 // the atom in bond length units.
 const qreal CHIRALITY_LABEL_DISTANCE_RATIO = 0.10;
+
+// The minimum empty space (in scene units) to leave between an atom annotation
+// label (see USER_ANNOTATION) and any labels, bonds, or highlighting
+const qreal ANNOTATION_LABEL_PADDING = 2.0;
+
+// The maximum distance between an atom annotation label and its atom, in bond
+// length units
+const qreal ANNOTATION_LABEL_MAX_DISTANCE_RATIO = 1.0;
+
+// The step size (in scene units) used when moving an atom annotation label away
+// from its atom in search of empty space
+const qreal ANNOTATION_LABEL_DISTANCE_STEP = 2.0;
+
+// The step size (in degrees) used when rotating an atom annotation label around
+// its atom in search of empty space. Must evenly divide 360.
+const int ANNOTATION_LABEL_ANGLE_STEP = 15;
+
+// When searching for empty space for an atom annotation label, how costly each
+// ANNOTATION_LABEL_ANGLE_STEP of rotation away from the preferred (i.e. most
+// open) direction is, expressed as an equivalent distance (in scene units)
+// between the annotation and the atom's label. This is kept small since it's
+// only intended as a tie-breaker; the annotation's distance from the atom's
+// label matters much more.
+const qreal ANNOTATION_LABEL_ANGLE_STEP_PENALTY = 0.5;
 
 // the distance between the stereo annotation and the bond in bond length units
 const qreal BOND_STEREO_LABEL_DISTANCE_RATIO = 0.20;

@@ -116,9 +116,14 @@ async function callBridge(page, name, arg) {
  *   "atom:<index>"         an atom, by 0-based index into the molecule
  *   "bond:<index>"         a bond, by 0-based index into the molecule
  *   "menu:<name or text>"  a row of an already-open context menu
+ *   "table_row:<objectName>:<row>"
+ *                          a row of a visible table, scrolled into view, with
+ *                          its "cells" (visible columns' text), "selected"
+ *                          and "current" state
  *   A widget whose text the user can read also reports "text" — a caption, a
  *   combo box's current item, or a line edit's or spin box's contents — and a
- *   button also reports "checked" and "toolTip".
+ *   button also reports "checked" and "toolTip". A table reports "rowCount",
+ *   its visible column "headers", "selectedRow" and "currentRow" (-1 for none).
  */
 export async function getRect(page, selector) {
   const encoded = await callBridge(page, '_sketcher_get_rect', selector);
@@ -143,6 +148,25 @@ export async function requireRect(page, selector) {
     throw new Error(`Nothing visible matches "${selector}"`);
   }
   return rect;
+}
+
+/**
+ * Resize the browser viewport and wait for Qt to see the new canvas size,
+ * which only happens once the browser's ResizeObserver fires
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {number} width
+ * @param {number} height
+ */
+export async function setViewportSize(page, width, height) {
+  const before = await requireRect(page, 'widget:view');
+  await page.setViewportSize({ width, height });
+  await expect
+    .poll(async () => {
+      const view = await getRect(page, 'widget:view');
+      return view !== null && (view.width !== before.width || view.height !== before.height);
+    })
+    .toBe(true);
 }
 
 /**
@@ -202,7 +226,7 @@ export async function loadStructure(page, text) {
  * @param {import('@playwright/test').Page} page
  * @param {string} format - a key of Module.Format, e.g. "MDL_MOLV3000"
  */
-async function getExportedText(page, format) {
+export async function getExportedText(page, format) {
   return page.evaluate((name) => Module.sketcher_export_text(Module.Format[name]), format);
 }
 
@@ -609,6 +633,10 @@ export async function openContextMenu(page, selector, ...path) {
  *
  * Throws if no action matches or the match is disabled.
  *
+ * Many menu actions that open a dialog are connected with a queued connection
+ * (SKETCH-2653), so the dialog may not be showing yet when this returns. Wait
+ * for it, e.g. with expectDialog(), before querying its widgets.
+ *
  * @param {import('@playwright/test').Page} page
  * @param {string} nameOrText - objectName, or the row's visible text
  */
@@ -841,6 +869,31 @@ export async function screenshotRegion(page, name, rect) {
 
 export async function screenshotView(page, name) {
   await screenshotRegion(page, name, await requireRect(page, 'widget:view'));
+}
+
+/**
+ * Return the [red, green, blue] color that the page shows at a position. The
+ * screenshot is decoded by the browser, since the tests have no PNG decoder.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {{x: number, y: number}} pos - a position in CSS pixels
+ */
+export async function pixelColor(page, pos) {
+  const png = await page.screenshot({
+    clip: { x: Math.round(pos.x), y: Math.round(pos.y), width: 1, height: 1 },
+    scale: 'css',
+  });
+  return page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  }, png.toString('base64'));
 }
 
 export async function expectCursor(page, name) {
