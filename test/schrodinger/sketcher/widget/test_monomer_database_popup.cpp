@@ -17,7 +17,9 @@
 #include <QFileDialog>
 #include <QGraphicsSceneMouseEvent>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QHoverEvent>
+#include <QToolTip>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -1162,11 +1164,11 @@ BOOST_DATA_TEST_CASE(choose_and_draw_core_monomer,
  * Database popup opens in mutation mode
  */
 struct MutationFixture {
-    MutationFixture()
+    MutationFixture(const std::string& helm = "PEPTIDE1{A}$$$$V2.0")
     {
         load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
         sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
-        sk.addFromString("PEPTIDE1{A}$$$$V2.0");
+        sk.addFromString(helm);
         sk.m_sketcher_model->setValue(ModelKey::TOOL_SET, ToolSet::MONOMERIC);
         sk.m_mol_model->selectAll();
         BOOST_REQUIRE(sk.m_sketcher_model->hasActiveSelection());
@@ -1467,14 +1469,45 @@ BOOST_AUTO_TEST_CASE(bounds)
     BOOST_TEST(popup->height() == smaller_room_below);
     BOOST_TEST(popup->geometry().bottom() == smaller_bounds.bottom());
 
+    auto tooltip = [table](const std::string& symbol) {
+        const auto row = find_monomer_db_row(*table, symbol);
+        BOOST_REQUIRE(row.has_value());
+        const auto index = table->model()->index(*row, 0);
+        table->scrollTo(index);
+        auto* viewport = table->viewport();
+        const auto pos = table->visualRect(index).center();
+        QHelpEvent event(QEvent::ToolTip, pos, viewport->mapToGlobal(pos));
+        QApplication::sendEvent(viewport, &event);
+        return event.isAccepted() ? QToolTip::text() : QString();
+    };
+    BOOST_TEST(tooltip("pepA").isEmpty());
+    const auto pep_x_tooltip = tooltip("pepX");
+    BOOST_TEST(pep_x_tooltip.contains("image/png"));
+    BOOST_TEST(pep_x_tooltip.endsWith("<br>pepX: Peptide without analog</p>"));
+    const QRect live_design(0, 0, 510, 520);
+    popup->updateGeometryToFit(anchor, live_design);
+    BOOST_TEST(live_design.contains(popup->geometry()));
+    BOOST_TEST(!preview->isVisible());
+    const auto pep_a_tooltip = tooltip("pepA");
+    BOOST_TEST(pep_a_tooltip.contains("image/png"));
+    BOOST_TEST(pep_a_tooltip.endsWith(
+        "<br>pepA: Peptide alanine analog (A analog)</p>"));
+    BOOST_TEST(get_preview_symbol(*popup) == "pepA");
+    QToolTip::hideText();
+    auto* description = popup->findChild<QLabel*>("monomer_db_description_lbl");
+    BOOST_REQUIRE(description);
+    BOOST_CHECK(description->alignment().testFlag(Qt::AlignRight));
+    popup->updateGeometryToFit(anchor, bounds);
+    BOOST_TEST(preview->isVisible());
+    BOOST_TEST(tooltip("pepA").isEmpty());
+
     // an area smaller than the minimum layout keeps the top-left corner inside
     // it, with the overflow to the right and bottom
-    const QRect tiny_bounds(50, 60, minimum_size.width() - 100,
-                            minimum_size.height() - 100);
+    const QRect tiny_bounds(50, 60, 300, minimum_size.height() - 100);
     anchor = QRect({tiny_bounds.right() - 10, tiny_bounds.bottom() - 10},
                    anchor_size);
     popup->updateGeometryToFit(anchor, tiny_bounds);
-    BOOST_TEST(popup->size() == minimum_size);
+    BOOST_TEST(popup->size() == popup->minimumSizeHint());
     BOOST_TEST(popup->pos() == tiny_bounds.topLeft());
     popup->hide();
 }
@@ -1879,56 +1912,38 @@ BOOST_AUTO_TEST_CASE(tab_order)
     popup->hide();
 }
 
-/**
- * With a canvas selection under Select or Move/Rotate, navigating to an RNA
- * row doesn't switch pages, while committing it does, keeping the draw tool
- * and each page's last monomeric tool
- */
-BOOST_AUTO_TEST_CASE(cross_page_mutation)
+BOOST_AUTO_TEST_CASE(mutation_polymer_types)
 {
-    for (const auto draw_tool : {DrawTool::SELECT, DrawTool::MOVE_ROTATE}) {
-        BOOST_TEST_CONTEXT("draw_tool=" << static_cast<int>(draw_tool))
-        {
-            MutationFixture fixture;
-            auto& sk = fixture.sk;
-            auto* sketcher_model = sk.m_sketcher_model;
-            sketcher_model->setValue(ModelKey::DRAW_TOOL, draw_tool);
-            BOOST_REQUIRE(sketcher_model->hasActiveSelection());
-            const auto amino_acid_tool = sketcher_model->getAminoAcidTool();
-            const auto aa_restore = sketcher_model->getDrawToolToRestore(
-                MonomerToolType::AMINO_ACID);
-            const auto na_restore = sketcher_model->getDrawToolToRestore(
-                MonomerToolType::NUCLEIC_ACID);
-
-            auto* popup = open_monomer_db_popup(sk);
-            BOOST_REQUIRE(popup->isMutationMode());
-            auto* filter_popup = open_filter_popup(*popup);
-            set_polymer_type_checked(*filter_popup, "Nucleic acid", true);
-            filter_popup->hide();
-            auto* table = get_monomer_db_table(*popup);
-            table->setFocus();
-            while (get_current_symbol(*table) != "rnaA") {
-                const auto previous = get_current_symbol(*table);
-                QTest::keyClick(table, Qt::Key_Down);
-                BOOST_REQUIRE(get_current_symbol(*table) != previous);
-            }
-            BOOST_CHECK(sketcher_model->getMonomerToolType() ==
-                        MonomerToolType::AMINO_ACID);
-
-            QTest::keyClick(table, Qt::Key_Return);
-            BOOST_CHECK(sketcher_model->getMonomerToolType() ==
-                        MonomerToolType::NUCLEIC_ACID);
-            BOOST_CHECK(sketcher_model->getDrawTool() == draw_tool);
-            BOOST_CHECK(sketcher_model->getAminoAcidTool() == amino_acid_tool);
-            BOOST_CHECK(sketcher_model->getDrawToolToRestore(
-                            MonomerToolType::AMINO_ACID) == aa_restore);
-            BOOST_CHECK(sketcher_model->getDrawToolToRestore(
-                            MonomerToolType::NUCLEIC_ACID) == na_restore);
-            // the selected peptide can't become an RNA monomer
-            BOOST_TEST(fixture.getHelm() == "PEPTIDE1{A}$$$$V2.0");
-            BOOST_TEST(popup->isVisible());
-            popup->hide();
-        }
+    for (const bool mixed : {false, true}) {
+        MutationFixture fixture(mixed ? "PEPTIDE1{A}|RNA1{R(A)}$$$$V2.0"
+                                      : "PEPTIDE1{A}$$$$V2.0");
+        auto* popup = open_monomer_db_popup(fixture.sk);
+        auto* filter = open_filter_popup(*popup);
+        auto* combo =
+            filter->findChild<MultiSelectComboBox*>("polymer_type_combo");
+        BOOST_REQUIRE(combo);
+        auto enabled = [combo](const QString& label) {
+            return combo->model()
+                ->index(combo->findText(label), 0)
+                .flags()
+                .testFlag(Qt::ItemIsEnabled);
+        };
+        BOOST_TEST(enabled("Peptide"));
+        BOOST_TEST(enabled("Nucleic acid") == mixed);
+        BOOST_TEST(!enabled("Structure"));
+        auto* clear = filter->findChild<QToolButton*>("filter_clear_all_link");
+        BOOST_REQUIRE(clear);
+        clear->click();
+        BOOST_TEST(combo->checkedData().size() == (mixed ? 2 : 1));
+        filter->hide();
+        popup->hide();
+        fixture.sk.m_mol_model->clearSelection();
+        popup = open_monomer_db_popup(fixture.sk);
+        filter = open_filter_popup(*popup);
+        BOOST_TEST(enabled("Nucleic acid"));
+        BOOST_TEST(enabled("Structure"));
+        filter->hide();
+        popup->hide();
     }
 }
 

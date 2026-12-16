@@ -9,11 +9,26 @@
 
 class QAbstractButton;
 class QButtonGroup;
+class QPicture;
+class QPixmap;
 
 namespace schrodinger
 {
 namespace sketcher
 {
+
+/**
+ * Render a picture centered in a transparent pixmap, preserving its aspect
+ * ratio.
+ * @param picture The picture to render
+ * @param target_size The pixmap size in device-independent pixels
+ * @param device_pixel_ratio The ratio of physical to device-independent pixels
+ * @return The rendered pixmap, or a null pixmap if the picture or target size
+ * is empty
+ */
+SKETCHER_API QPixmap render_picture_to_pixmap(const QPicture& picture,
+                                              const QSize& target_size,
+                                              qreal device_pixel_ratio);
 
 /**
  * Convenience function for either checking a specific button or unchecking all

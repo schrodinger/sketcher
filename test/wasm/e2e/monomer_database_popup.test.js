@@ -305,9 +305,10 @@ test('SKETCH-2941: a core analog is activated through its side bar button, not a
   await place(page);
   expect(await getExportedHelm(page)).toBe('PEPTIDE1{[dA]}$$$$V2.0');
 
-  // with a canvas selection, an analog mutates it
+  // A peptide selection limits the table to peptide rows and hides the Type
+  // column. The only meA row is the core peptide analog.
   await selectAll(page);
-  await chooseFromMonomerDatabase(page, 'meA', { type: 'Peptide' });
+  await chooseFromMonomerDatabase(page, 'meA');
   await expect.poll(() => getExportedHelm(page)).toBe('PEPTIDE1{[meA]}$$$$V2.0');
   expect((await lastUsed(page)).text).toBe('Hyp');
 });
@@ -474,6 +475,29 @@ test('SKETCH-2920: the popup shrinks its table to stay inside a small canvas, in
       .toBeLessThan(fitted.height);
   }
   await checkInside();
+  await closeMonomerDatabase(page);
+});
+
+test('SKETCH-2942: the database fits the Live Design drawer and restores its preview on resize', async ({
+  page,
+}) => {
+  const original = page.viewportSize();
+  await setViewportSize(page, 510, 520);
+  await openMonomerDatabase(page);
+  const popup = await requireRect(page, 'widget:monomer_db_popup');
+  expect(contains({ x: 0, y: 0, width: 510, height: 520 }, popup)).toBe(true);
+  expect((await widgetState(page, 'monomer_db_image_lbl')).visible).toBe(false);
+  for (const name of [
+    'monomer_db_close_link',
+    'monomer_db_filter_btn',
+    'monomer_db_description_lbl',
+  ]) {
+    expect(contains(popup, await requireRect(page, 'widget:' + name))).toBe(true);
+  }
+  await setViewportSize(page, original.width, original.height);
+  await expect
+    .poll(async () => (await widgetState(page, 'monomer_db_image_lbl')).visible)
+    .toBe(true);
   await closeMonomerDatabase(page);
 });
 
@@ -993,11 +1017,12 @@ test('SKETCH-2827: choosing an RNA row on the amino acid page switches pages, an
   await closeMonomerDatabase(page);
 });
 
-test('SKETCH-2827: with a canvas selection, browsing to an RNA row keeps the page and committing it switches pages', async ({
+test('SKETCH-2827: with a mixed selection, browsing to an RNA row keeps the page and committing it switches pages', async ({
   page,
 }) => {
   await loadDatabase(page, 'mixed_monomers.json');
-  await pasteText(page, 'PEPTIDE1{A}$$$$V2.0');
+  const initialHelm = 'PEPTIDE1{A}|RNA1{R(A)}$$$$V2.0';
+  await pasteText(page, initialHelm);
   await selectAll(page);
   for (const toolButton of ['select_tool_btn', 'move_rotate_btn']) {
     if (toolButton === 'move_rotate_btn') await clickWidget(page, toolButton);
@@ -1006,27 +1031,28 @@ test('SKETCH-2827: with a canvas selection, browsing to an RNA row keeps the pag
 
     await openMonomerDatabaseFilter(page);
     await setPolymerTypeChecked(page, 'Nucleic acid', true);
+    await setPolymerTypeChecked(page, 'Peptide', false);
     await closePolymerTypeDropdown(page);
     await closeMonomerDatabaseFilter(page);
     await searchMonomerDatabase(page, 'meA');
-    // Moving the focus to the table makes the first row current, which is the
-    // RNA meA. (The core peptide meA sorts after it.)
+    // Moving the focus to the table makes the RNA meA row current.
     await tabFromSearchToMonomerDatabaseTable(page);
     const table = await monomerDatabaseTable(page);
     const { cells } = await monomerDatabaseRow(page, table.currentRow);
-    expect(cells[0]).toBe('meA');
-    expect(cells).toContain('Nucleic acid');
+    expect(cells.slice(0, 2)).toEqual(['meA', 'N6-Methyladenine']);
     expect((await widgetState(page, 'amino_monomer_btn')).checked).toBe(true);
+    expect(await getExportedHelm(page)).toBe(initialHelm);
 
     await page.keyboard.press('Enter');
     await expect
       .poll(async () => (await widgetState(page, 'nucleic_monomer_btn')).checked)
       .toBe(true);
     expect((await widgetState(page, toolButton)).checked).toBe(true);
-    // the selected peptide can't become a nucleic acid monomer
-    expect(await getExportedHelm(page)).toBe('PEPTIDE1{A}$$$$V2.0');
+    await expect.poll(() => getExportedHelm(page)).toBe('PEPTIDE1{A}|RNA1{R([meA])}$$$$V2.0');
     expect(await isMonomerDatabaseOpen(page)).toBe(true);
     await closeMonomerDatabase(page);
+    await undo(page);
+    await expect.poll(() => getExportedHelm(page)).toBe(initialHelm);
     await clickWidget(page, 'amino_monomer_btn');
   }
 });

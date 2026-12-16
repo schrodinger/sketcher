@@ -1,17 +1,25 @@
 #include "schrodinger/sketcher/widget/monomer_database_table_view.h"
 
 #include <optional>
+#include <utility>
 
+#include <QBuffer>
 #include <QColor>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QProxyStyle>
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
+#include <QToolTip>
 
 #include "schrodinger/sketcher/sketcher_css_style.h"
+#include "schrodinger/sketcher/molviewer/abstract_monomer_item.h"
+#include "schrodinger/sketcher/widget/monomer_database_preview.h"
+#include "schrodinger/sketcher/widget/monomer_database_table_model.h"
+#include "schrodinger/sketcher/widget/widget_utils.h"
 
 namespace schrodinger
 {
@@ -24,13 +32,14 @@ static const QString NO_MATCHES_TEXT =
     "No monomers match search & filter criteria";
 
 /**
- * Paint the current row's background when it isn't selected, and skip Qt's
- * per-cell focus rectangle, since the current row as a whole is highlighted
+ * Show structure tooltips and highlight the current row when it isn't
+ * selected. Skip Qt's per-cell focus rectangle since the whole row is
+ * highlighted.
  */
-class CurrentRowDelegate : public QStyledItemDelegate
+class MonomerDatabaseItemDelegate : public QStyledItemDelegate
 {
   public:
-    CurrentRowDelegate(QTableView* view) :
+    MonomerDatabaseItemDelegate(MonomerDatabaseTableView* view) :
         QStyledItemDelegate(view),
         m_view(view)
     {
@@ -48,8 +57,26 @@ class CurrentRowDelegate : public QStyledItemDelegate
         QStyledItemDelegate::paint(painter, option_without_focus, index);
     }
 
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view,
+                   const QStyleOptionViewItem& option,
+                   const QModelIndex& index) override
+    {
+        if (event->type() != QEvent::ToolTip) {
+            return QStyledItemDelegate::helpEvent(event, view, option, index);
+        }
+        const auto html = m_view->getStructureToolTip(index);
+        if (html.isEmpty()) {
+            QToolTip::hideText();
+            event->ignore();
+        } else {
+            QToolTip::showText(event->globalPos(), html, view->viewport(),
+                               option.rect);
+        }
+        return true;
+    }
+
   private:
-    QTableView* m_view;
+    MonomerDatabaseTableView* m_view;
 };
 
 /**
@@ -112,7 +139,7 @@ class NoCellHoverStyle : public QProxyStyle
 MonomerDatabaseTableView::MonomerDatabaseTableView(QWidget* parent) :
     QTableView(parent)
 {
-    setItemDelegate(new CurrentRowDelegate(this));
+    setItemDelegate(new MonomerDatabaseItemDelegate(this));
     // The table owns its style. (A widget doesn't own the style it's given.)
     auto* style = new NoCellHoverStyle();
     style->setParent(this);
@@ -131,6 +158,37 @@ MonomerDatabaseTableView::MonomerDatabaseTableView(QWidget* parent) :
     verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 2);
     horizontalHeader()->setHighlightSections(false);
     horizontalHeader()->setSectionsClickable(true);
+}
+
+void MonomerDatabaseTableView::setVisiblePreviewMonomer(
+    std::optional<rdkit_extensions::MonomerID> monomer)
+{
+    m_visible_preview_monomer = std::move(monomer);
+}
+
+QString
+MonomerDatabaseTableView::getStructureToolTip(const QModelIndex& index) const
+{
+    const auto* table_model =
+        qobject_cast<const MonomerDatabaseTableModel*>(index.model());
+    if (!index.isValid() || !table_model ||
+        m_visible_preview_monomer == table_model->getMonomerID(index.row())) {
+        return {};
+    }
+    const auto& info = table_model->getMonomerInfo(index.row());
+    auto picture = get_monomer_preview(info);
+    if (picture.isNull()) {
+        return {};
+    }
+    auto image = render_picture_to_pixmap(picture, MONOMER_PREVIEW_SIZE, 1.0);
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return QString("<p align='center'>"
+                   "<img src='data:image/png;base64,%1'>"
+                   "<br>%2</p>")
+        .arg(QString::fromLatin1(buffer.data().toBase64()),
+             get_monomer_db_tool_tip_text(info).toHtmlEscaped());
 }
 
 void MonomerDatabaseTableView::setMutationMode(bool mutation_mode)
