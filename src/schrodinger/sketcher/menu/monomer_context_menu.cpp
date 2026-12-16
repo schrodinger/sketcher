@@ -5,11 +5,14 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QWidgetAction>
 #include <rdkit/GraphMol/Atom.h>
 
+#include "schrodinger/sketcher/dialog/file_import_export.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
 #include "schrodinger/sketcher/rdkit/monomer_analog.h"
 #include "schrodinger/sketcher/rdkit/monomeric.h"
+#include "schrodinger/sketcher/widget/monomer_database_popup.h"
 
 namespace schrodinger
 {
@@ -72,58 +75,214 @@ MonomerContextMenu::MonomerContextMenu(QWidget* parent) :
     createSugarToggleAction();
     createAddComplementaryStrandAction();
     createDeleteAction();
+    refreshDatabaseEntries();
+    m_database_connection =
+        rdkit_extensions::MonomerDatabase::instance().subscribeToChanges(
+            [this]() {
+                QMetaObject::invokeMethod(
+                    this, &MonomerContextMenu::refreshDatabaseEntries,
+                    Qt::AutoConnection);
+            });
+}
+
+using Polymer = MonomerDbPolymerType;
+using Chain = rdkit_extensions::ChainType;
+
+void MonomerContextMenu::requestMutation(const std::string& symbol)
+{
+    auto targets = atoms_needing_mutation(m_atoms, symbol);
+    if (!targets.empty()) {
+        emit mutateMonomerRequested({{std::move(targets), symbol}}, {});
+    }
 }
 
 void MonomerContextMenu::createMutateResidueSubMenu()
 {
-    // Palette of natural AAs each with a sub-submenu of analogs queried
-    // from the monomer DB. Captured once at construction; mid-session
-    // custom-DB updates won't reflect until the menu is rebuilt.
     m_mutate_residue_menu = addMenu("Mutate Residue");
-    auto analogs_by_aa =
-        rdkit_extensions::MonomerDatabase::instance()
-            .getMonomersByNaturalAnalog(rdkit_extensions::ChainType::PEPTIDE);
-
-    auto emit_mutation = [this](std::string sym) {
-        auto target_atoms = atoms_needing_mutation(m_atoms, sym);
-        if (target_atoms.empty()) {
-            return;
-        }
-        emit mutateMonomerRequested({{std::move(target_atoms), std::move(sym)}},
-                                    {});
-    };
-
-    for (auto aa_tool : AMINO_ACID_TOOL_DISPLAY_ORDER) {
-        const auto& symbol = AMINO_ACID_TOOL_TO_RES_NAME.at(aa_tool);
-        const auto& name = AMINO_ACID_TOOL_TO_FULL_NAME.at(aa_tool);
+    const auto analogs = rdkit_extensions::MonomerDatabase::instance()
+                             .getCoreMonomersByNaturalAnalog(Chain::PEPTIDE);
+    for (auto tool : AMINO_ACID_TOOL_DISPLAY_ORDER) {
+        const auto& symbol = AMINO_ACID_TOOL_TO_RES_NAME.at(tool);
+        const auto& name = AMINO_ACID_TOOL_TO_FULL_NAME.at(tool);
         const auto title = QString::fromStdString(name + " (" + symbol + ")");
-        auto* sub = m_mutate_residue_menu->addMenu(title);
-
-        sub->addAction(QString::fromStdString(symbol), this,
-                       [emit_mutation, sym = symbol]() { emit_mutation(sym); });
-
-        const auto it = analogs_by_aa.find(symbol);
-        if (it == analogs_by_aa.end() || it->second.empty()) {
-            continue;
-        }
-        auto analogs = it->second;
-        std::ranges::sort(analogs, {}, [](const auto& info) {
-            return info.symbol.value_or("");
-        });
-        for (const auto& info : analogs) {
-            if (!info.symbol) {
-                continue;
-            }
-            const auto sym = *info.symbol;
-            QString label = QString::fromStdString(sym);
-            if (info.name && !info.name->empty()) {
-                label +=
-                    QString(" — %1").arg(QString::fromStdString(*info.name));
-            }
-            sub->addAction(label, this,
-                           [emit_mutation, sym]() { emit_mutation(sym); });
+        if (tool == AminoAcidTool::UNK) {
+            m_mutate_residue_menu->addAction(
+                title, this, [this, symbol]() { requestMutation(symbol); });
+            m_direct_peptides.insert(symbol);
+        } else {
+            addFamily(m_mutate_residue_menu->addMenu(title), symbol,
+                      MonomerType::PEPTIDE, analogs);
         }
     }
+    addDatabaseMenu(m_mutate_residue_menu, MonomerType::PEPTIDE, {});
+}
+
+void MonomerContextMenu::createMutateBaseSubMenu()
+{
+    m_mutate_base_menu = addMenu("Mutate Base");
+    const auto analogs = rdkit_extensions::MonomerDatabase::instance()
+                             .getCoreMonomersByNaturalAnalog(Chain::RNA);
+    for (auto tool : NA_BASE_DISPLAY_ORDER) {
+        const auto& symbol = NUCLEIC_ACID_TOOL_TO_RES_NAME.at(tool);
+        const auto& name = NA_BASE_TO_FULL_NAME.at(tool);
+        auto* menu = m_mutate_base_menu->addMenu(
+            QString::fromStdString(name + " (" + symbol + ")"));
+        addFamily(menu, symbol, MonomerType::NA_BASE, analogs);
+    }
+    addDatabaseMenu(m_mutate_base_menu, MonomerType::NA_BASE, {});
+    addFamily(addMenu("Mutate Sugar"), "R", MonomerType::NA_SUGAR, analogs);
+    addFamily(addMenu("Mutate Phosphate"), "P", MonomerType::NA_PHOSPHATE,
+              analogs);
+}
+
+void MonomerContextMenu::addFamily(QMenu* menu, const std::string& standard,
+                                   MonomerType type, const AnalogMap& analogs)
+{
+    const auto chain =
+        type == MonomerType::PEPTIDE ? Chain::PEPTIDE : Chain::RNA;
+    auto symbols = get_analogs_for_button(standard, chain, analogs);
+    std::ranges::sort(symbols);
+    symbols.insert(symbols.begin(), standard);
+    for (const auto& symbol : symbols) {
+        auto label = QString::fromStdString(symbol);
+        if (symbol != standard &&
+            !(type == MonomerType::NA_SUGAR && symbol == "dR")) {
+            const auto& family = analogs.at(standard);
+            const auto it = std::ranges::find(
+                family, symbol, &rdkit_extensions::MonomerInfo::symbol);
+            if (it != family.end() && it->name && !it->name->empty()) {
+                label +=
+                    QString(" — %1").arg(QString::fromStdString(*it->name));
+            }
+        }
+        menu->addAction(label, this,
+                        [this, symbol]() { requestMutation(symbol); });
+    }
+    if (type == MonomerType::PEPTIDE) {
+        m_direct_peptides.insert(symbols.begin(), symbols.end());
+    } else if (type == MonomerType::NA_BASE) {
+        m_direct_bases.insert(symbols.begin(), symbols.end());
+    }
+    addDatabaseMenu(menu, type, standard, symbols);
+}
+
+void MonomerContextMenu::addDatabaseMenu(
+    QMenu* parent, MonomerType type, const std::string& analog,
+    const std::vector<std::string>& symbols)
+{
+    const auto polymer =
+        type == MonomerType::PEPTIDE ? Polymer::PEPTIDE : Polymer::NUCLEIC_ACID;
+    auto filter = analog.empty()
+                      ? MonomerDatabaseFilter(polymer)
+                      : make_natural_analog_filter(
+                            polymer, NaturalAnalogFilter::SPECIFIC, analog);
+    auto* separator = analog.empty() ? parent->addSeparator() : nullptr;
+    auto add_browser = [this, filter, type, &analog](QMenu* owner) {
+        auto* menu =
+            owner->addMenu(analog.empty() ? "Other..." : "Other Analog...");
+        connect(menu, &QMenu::aboutToShow, this, [this, menu, filter, type]() {
+            prepareDatabaseMenu(menu, filter, type);
+        });
+        return menu->menuAction();
+    };
+    auto* action = add_browser(parent);
+    QAction* direct = nullptr;
+    if (type == MonomerType::NA_SUGAR || type == MonomerType::NA_PHOSPHATE) {
+        direct = add_browser(this);
+    }
+    m_database_entries.push_back(
+        {parent, action, separator, direct, type, {polymer, analog}, symbols});
+}
+
+void MonomerContextMenu::refreshDatabaseEntries()
+{
+    const auto& db = rdkit_extensions::MonomerDatabase::instance();
+    const auto rows = get_monomer_database_table_monomers(
+        db.getCustomMonomers(), db.getCoreMonomers());
+    const auto grouped = get_symbols_by_natural_analog(rows);
+    // Keep custom database scans off the context-menu opening path.
+    for (auto& entry : m_database_entries) {
+        if (entry.separator) {
+            const auto& known = entry.type == MonomerType::PEPTIDE
+                                    ? m_direct_peptides
+                                    : m_direct_bases;
+            entry.available = std::ranges::any_of(rows, [&](const auto& info) {
+                return get_monomer_db_polymer_type(info) == entry.key.first &&
+                       info.symbol && !known.contains(*info.symbol) &&
+                       matches_mutation_type(info, entry.type);
+            });
+            entry.separator->setVisible(entry.available);
+        } else {
+            entry.available =
+                has_extra_analogs(grouped, entry.key, entry.symbols);
+        }
+        entry.action->setVisible(entry.available);
+    }
+}
+
+void MonomerContextMenu::updateBackboneMenus()
+{
+    for (const auto& entry : m_database_entries) {
+        if (!entry.direct) {
+            continue;
+        }
+        const bool applicable = all_monomers_have_type(m_atoms, entry.type);
+        const size_t standard_count =
+            entry.type == MonomerType::NA_SUGAR ? 2 : 1;
+        const bool show_family =
+            applicable &&
+            (entry.symbols.size() > standard_count ||
+             std::ranges::any_of(m_atoms, [&](const auto* atom) {
+                 return std::ranges::find(entry.symbols,
+                                          get_monomer_res_name(atom)) ==
+                        entry.symbols.end();
+             }));
+        entry.parent->menuAction()->setVisible(show_family);
+        entry.direct->setVisible(applicable && !show_family && entry.available);
+    }
+}
+
+void MonomerContextMenu::setLoadDatabaseVisible(bool visible)
+{
+    m_load_visible = visible;
+    if (m_database_action) {
+        static_cast<MonomerDatabasePopup*>(m_database_action->defaultWidget())
+            ->setLoadDatabaseVisible(visible);
+    }
+}
+
+void MonomerContextMenu::prepareDatabaseMenu(
+    QMenu* menu, const MonomerDatabaseFilter& filter, MonomerType type)
+{
+    // Only one submenu can use the browser at a time. Release it from the
+    // previous menu before attaching it to the new one.
+    if (!m_database_action) {
+        m_database_action = new QWidgetAction(this);
+        auto* browser = new MonomerDatabasePopup(nullptr, nullptr, this);
+        browser->setLoadDatabaseVisible(m_load_visible);
+        m_database_action->setDefaultWidget(browser);
+        connect(browser, &MonomerDatabasePopup::monomerChosen, this,
+                [this](const auto& monomer) {
+                    if (!all_monomers_have_type(
+                            m_atoms, get_monomer_type(monomer.symbol,
+                                                      monomer.chain_type))) {
+                        return;
+                    }
+                    m_database_action->trigger();
+                    requestMutation(monomer.symbol);
+                });
+        connect(browser, &MonomerDatabasePopup::loadRequested, this, [this]() {
+            m_database_action->trigger();
+            load_monomer_database_from_file(parentWidget());
+        });
+    }
+    auto* browser =
+        static_cast<MonomerDatabasePopup*>(m_database_action->defaultWidget());
+    if (auto* previous = browser->parentWidget()) {
+        previous->removeAction(m_database_action);
+    }
+    browser->prepareForMenu(filter, type, menu);
+    menu->addAction(m_database_action);
 }
 
 void MonomerContextMenu::createEditStructureAction()
@@ -156,55 +315,6 @@ void MonomerContextMenu::createProtonateAction()
     // to wire. Shown disabled to reserve the slot per the spec mockup.
     m_protonate_action = addAction("Protonate");
     m_protonate_action->setEnabled(false);
-}
-
-void MonomerContextMenu::createMutateBaseSubMenu()
-{
-    // Same shape as Mutate Residue. Analogs captured once at construction;
-    // mid-session custom-DB updates won't reflect until the menu rebuilds.
-    m_mutate_base_menu = addMenu("Mutate Base");
-    auto analogs_by_base = get_merged_na_analogs();
-
-    auto emit_mutation = [this](std::string sym) {
-        auto target_atoms = atoms_needing_mutation(m_atoms, sym);
-        if (target_atoms.empty()) {
-            return;
-        }
-        emit mutateMonomerRequested({{std::move(target_atoms), std::move(sym)}},
-                                    {});
-    };
-
-    for (auto base_tool : NA_BASE_DISPLAY_ORDER) {
-        const auto& symbol = NUCLEIC_ACID_TOOL_TO_RES_NAME.at(base_tool);
-        const auto& name = NA_BASE_TO_FULL_NAME.at(base_tool);
-        const auto title = QString::fromStdString(name + " (" + symbol + ")");
-        auto* sub = m_mutate_base_menu->addMenu(title);
-
-        sub->addAction(QString::fromStdString(symbol), this,
-                       [emit_mutation, sym = symbol]() { emit_mutation(sym); });
-
-        const auto it = analogs_by_base.find(symbol);
-        if (it == analogs_by_base.end() || it->second.empty()) {
-            continue;
-        }
-        auto analogs = it->second;
-        std::ranges::sort(analogs, {}, [](const auto& info) {
-            return info.symbol.value_or("");
-        });
-        for (const auto& info : analogs) {
-            if (!info.symbol) {
-                continue;
-            }
-            const auto sym = *info.symbol;
-            QString label = QString::fromStdString(sym);
-            if (info.name && !info.name->empty()) {
-                label +=
-                    QString(" — %1").arg(QString::fromStdString(*info.name));
-            }
-            sub->addAction(label, this,
-                           [emit_mutation, sym]() { emit_mutation(sym); });
-        }
-    }
 }
 
 void MonomerContextMenu::createSugarToggleAction()
@@ -263,6 +373,7 @@ void MonomerContextMenu::updateActions()
     m_protonate_action->setVisible(all_peptide);
     m_mutate_base_menu->menuAction()->setVisible(all_na_base);
     m_sugar_toggle_action->setVisible(all_na_sugar);
+    updateBackboneMenus();
 
     m_complement_bases = complementable_bases(m_atoms);
     const bool na_with_base = na_selection_with_at_least_one_base(m_atoms);

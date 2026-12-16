@@ -11,6 +11,7 @@ import {
   expectDialog,
   getExportedHelm,
   mouseClick,
+  openContextMenu,
   pasteText,
   place,
   requireRect,
@@ -476,6 +477,30 @@ test('SKETCH-2920: the popup shrinks its table to stay inside a small canvas, in
   }
   await checkInside();
   await closeMonomerDatabase(page);
+});
+
+test('SKETCH-2942: mutate from a compact database submenu without changing the draw tool', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'mixed_monomers.json');
+  await setViewportSize(page, 510, 520);
+  expect((await widgetState(page, 'ala_btn')).checked).toBe(true);
+  await place(page);
+  await waitAtoms(page, 1);
+  await openContextMenu(page, 'atom:0', 'Mutate Residue', 'Alanine (A)', 'Other Analog...');
+  await expect.poll(() => isMonomerDatabaseOpen(page)).toBe(true);
+  const popup = await requireRect(page, 'widget:monomer_db_popup');
+  expect(contains({ x: 0, y: 0, width: 510, height: 520 }, popup)).toBe(true);
+  expect((await widgetState(page, 'monomer_db_title_bar')).visible).toBe(false);
+  const row = await findMonomerDatabaseRow(page, 'dAla');
+  expect(row).toBeGreaterThanOrEqual(0);
+  await clickSelector(page, `table_row:${MONOMER_DB_TABLE}:${row}`);
+  await expect.poll(() => isMonomerDatabaseOpen(page)).toBe(false);
+  expect(await getExportedHelm(page)).toBe('PEPTIDE1{[dAla]}$$$$V2.0');
+  expect((await widgetState(page, 'ala_btn')).checked).toBe(true);
+  expect((await lastUsed(page)).text).toBe('');
+  await undo(page);
+  expect(await getExportedHelm(page)).toBe('PEPTIDE1{A}$$$$V2.0');
 });
 
 test('SKETCH-2942: the database fits the Live Design drawer and restores its preview on resize', async ({

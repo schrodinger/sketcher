@@ -1,7 +1,6 @@
 #include "schrodinger/sketcher/widget/monomer_database_popup.h"
 
 #include <algorithm>
-#include <string>
 #include <utility>
 
 #include <QHeaderView>
@@ -9,16 +8,19 @@
 #include <QIcon>
 #include <QItemSelectionModel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPicture>
 #include <QScreen>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTimer>
 
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/sketcher/dialog/custom_title_bar.h"
 #include "schrodinger/sketcher/dialog/file_import_export.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
+#include "schrodinger/sketcher/rdkit/monomeric.h"
 #include "schrodinger/sketcher/sketcher_css_style.h"
 #include "schrodinger/sketcher/ui/ui_monomer_database_popup.h"
 #include "schrodinger/sketcher/widget/monomer_database_filter_popup.h"
@@ -69,7 +71,9 @@ MonomerDatabasePopup::MonomerDatabasePopup(const SketcherModel* model,
     setObjectName("monomer_db_popup");
     m_ui.reset(new Ui::MonomerDatabasePopup());
     m_ui->setupUi(this);
-    setWindowFlags(Qt::Popup);
+    if (model) {
+        setWindowFlags(Qt::Popup);
+    }
     setStyleSheet(MONOMER_DATABASE_POPUP_STYLE);
     // A popup never has a native title bar
     auto* title_bar =
@@ -79,6 +83,7 @@ MonomerDatabasePopup::MonomerDatabasePopup(const SketcherModel* model,
     auto* close_button = title_bar->getCloseButton();
     close_button->setObjectName("monomer_db_close_btn");
     m_ui->main_layout->insertWidget(0, title_bar);
+    title_bar->setHidden(!model);
     m_ui->monomer_db_load_link->setStyleSheet(TEXT_LINK_STYLE);
     m_ui->monomer_db_close_link->setStyleSheet(TEXT_LINK_STYLE);
     m_ui->monomer_db_search_le->addAction(QIcon(SEARCH_ICON_PATH),
@@ -126,11 +131,14 @@ MonomerDatabasePopup::MonomerDatabasePopup(const SketcherModel* model,
     connect(close_button, &QToolButton::clicked, this,
             &MonomerDatabasePopup::hide);
     connect(m_ui->monomer_db_close_link, &QToolButton::clicked, this,
-            &MonomerDatabasePopup::hide);
+            [this]() { window()->close(); });
     connect(m_ui->monomer_db_load_link, &QToolButton::clicked, this,
             &MonomerDatabasePopup::onLoadLinkClicked);
-    connect(m_model, &SketcherModel::selectionChanged, this,
-            &MonomerDatabasePopup::onModelSelectionChanged);
+    if (model) {
+        connect(m_model, &SketcherModel::selectionChanged, this,
+                &MonomerDatabasePopup::onModelSelectionChanged);
+        m_filter = get_page_default_filter(model->getMonomerToolType());
+    }
 
     auto* filter_button = m_ui->monomer_db_filter_btn;
     m_filter_popup = new MonomerDatabaseFilterPopup(filter_button, this);
@@ -149,7 +157,6 @@ MonomerDatabasePopup::MonomerDatabasePopup(const SketcherModel* model,
             QMetaObject::invokeMethod(
                 this, [this]() { refreshDatabase(); }, Qt::AutoConnection);
         });
-    m_filter = get_page_default_filter(m_model->getMonomerToolType());
     refreshDatabase();
 }
 
@@ -176,6 +183,14 @@ void MonomerDatabasePopup::refilter()
 {
     m_filtered_rows =
         filter_and_sort_monomers(*m_all_monomers, m_filter, m_sort);
+    // The polymer filter alone cannot distinguish bases, sugars and
+    // phosphates when the user edits or clears the natural analog filter.
+    if (m_target_type && *m_target_type != MonomerType::PEPTIDE) {
+        std::erase_if(m_filtered_rows, [this](auto row) {
+            return !matches_mutation_type(m_all_monomers->at(row),
+                                          *m_target_type);
+        });
+    }
     // The Type column is only useful when more than one polymer type is shown
     m_ui->monomer_db_table->setColumnHidden(
         static_cast<int>(MonomerDbColumn::POLYMER_TYPE),
@@ -264,7 +279,7 @@ get_active_monomer(const SketcherModel& model)
 
 std::optional<int> MonomerDatabasePopup::getModelSelectedRow() const
 {
-    if (m_model->hasActiveSelection()) {
+    if (!m_model || m_model->hasActiveSelection()) {
         return std::nullopt;
     }
     auto monomer = get_active_monomer(*m_model);
@@ -424,6 +439,72 @@ MonomerDbPolymerType MonomerDatabasePopup::getAllowedTypes() const
     return allowed;
 }
 
+bool matches_mutation_type(const MonomerInfo& info, MonomerType type)
+{
+    const auto id = get_monomer_id(info);
+    return id && get_monomer_type(id->symbol, id->chain_type) == type;
+}
+
+void MonomerDatabasePopup::prepareTable()
+{
+    m_ui->monomer_db_table->setMutationMode(m_mutation_mode);
+    // A reused browser must not keep the previous menu's browsing row.
+    m_ui->monomer_db_table->selectionModel()->clearCurrentIndex();
+    refilter();
+    updatePreview();
+}
+
+void MonomerDatabasePopup::watchScreen(QScreen* screen)
+{
+    for (auto signal :
+         {&QScreen::availableGeometryChanged, &QScreen::geometryChanged}) {
+        m_screen_connections.push_back(
+            connect(screen, signal, this,
+                    &MonomerDatabasePopup::onAvailableGeometryChanged));
+    }
+}
+
+void MonomerDatabasePopup::prepareForMenu(const MonomerDatabaseFilter& filter,
+                                          MonomerType type, QMenu* menu)
+{
+    m_target_type = type;
+    m_mutation_mode = true;
+    m_allowed = filter.getPolymerTypes();
+    m_filter = filter;
+    clearSearchText();
+    prepareTable();
+    fitMenu(menu);
+    watchScreen(menu->screen());
+    setFocusProxy(m_ui->monomer_db_search_le);
+}
+
+void MonomerDatabasePopup::fitMenu(QMenu* menu)
+{
+    // Let Qt position the submenu on either side or over its ancestors.
+    // Reserve the menu frame and desktop margins before sizing its content.
+    const auto bounds = get_popup_bounds(menu);
+    const auto metric = [menu](QStyle::PixelMetric name) {
+        return menu->style()->pixelMetric(name, nullptr, menu);
+    };
+    const int frame = metric(QStyle::PM_MenuPanelWidth) +
+                      metric(QStyle::PM_MenuDesktopFrameWidth);
+    const auto available =
+        bounds.size() - 2 * QSize(frame + metric(QStyle::PM_MenuHMargin),
+                                  frame + metric(QStyle::PM_MenuVMargin));
+    ensurePolished();
+    setCompact(true);
+    layout()->activate();
+    setFixedSize(sizeHint().boundedTo(available).expandedTo(minimumSizeHint()));
+    if (menu->isVisible()) {
+        menu->adjustSize();
+        menu->move(
+            std::max(bounds.left(),
+                     std::min(menu->x(), bounds.right() + 1 - menu->width())),
+            std::max(bounds.top(), std::min(menu->y(), bounds.bottom() + 1 -
+                                                           menu->height())));
+    }
+}
+
 void MonomerDatabasePopup::openPopup()
 {
     m_mutation_mode = m_model->hasActiveSelection();
@@ -434,25 +515,8 @@ void MonomerDatabasePopup::openPopup()
         m_filter.setPolymerTypes(types == MonomerDbPolymerType::NONE ? m_allowed
                                                                      : types);
     }
-    m_ui->monomer_db_table->setMutationMode(m_mutation_mode);
-    // Don't keep highlighting the row that was current when the popup last
-    // closed. If the model has a row selected, refiltering makes it current
-    // again.
-    m_ui->monomer_db_table->selectionModel()->clearCurrentIndex();
-    refilter();
-    // Render the preview before showing the popup, so that it never briefly
-    // shows the structure from when the popup last closed
-    updatePreview();
-
-    // On WASM builds, each canvas is its own screen, so this also notices the
-    // canvas resizing
-    auto* screen = m_anchor->screen();
-    for (auto signal :
-         {&QScreen::availableGeometryChanged, &QScreen::geometryChanged}) {
-        m_screen_connections.push_back(
-            connect(screen, signal, this,
-                    &MonomerDatabasePopup::onAvailableGeometryChanged));
-    }
+    prepareTable();
+    watchScreen(m_anchor->screen());
     updateGeometryToFit(get_global_geometry(m_anchor),
                         get_popup_bounds(m_anchor));
     // Showing a popup gives the focus to the widget in it that last had the
@@ -478,16 +542,21 @@ void MonomerDatabasePopup::setCompact(bool compact)
                               (compact ? Qt::AlignRight : Qt::AlignLeft));
 }
 
-void MonomerDatabasePopup::updateGeometryToFit(const QRect& anchor_rect,
-                                               const QRect& bounds)
+void MonomerDatabasePopup::adaptLayout(int width)
 {
     ensurePolished();
     layout()->activate();
     if (m_normal_min_width == 0) {
         m_normal_min_width = minimumSizeHint().width();
     }
-    setCompact(bounds.width() < m_normal_min_width);
+    setCompact(width < m_normal_min_width);
     layout()->activate();
+}
+
+void MonomerDatabasePopup::updateGeometryToFit(const QRect& anchor_rect,
+                                               const QRect& bounds)
+{
+    adaptLayout(bounds.width());
     const auto full_size = sizeHint();
     const auto minimum_size = minimumSizeHint();
     // Shrink the popup (and so the table, which is the only part that can
@@ -505,7 +574,10 @@ void MonomerDatabasePopup::updateGeometryToFit(const QRect& anchor_rect,
 
 void MonomerDatabasePopup::onAvailableGeometryChanged()
 {
-    if (isVisible() && m_anchor) {
+    if (isVisible() && m_target_type) {
+        fitMenu(qobject_cast<QMenu*>(parentWidget()));
+        m_filter_popup->reposition();
+    } else if (isVisible() && m_anchor) {
         updateGeometryToFit(get_global_geometry(m_anchor),
                             get_popup_bounds(m_anchor));
         // Moving this popup may have moved the filter button
@@ -518,7 +590,9 @@ void MonomerDatabasePopup::hideEvent(QHideEvent* event)
     SketcherViewWithWasmOutlineFix::hideEvent(event);
     // The filter popup is a separate window, so it doesn't hide with this one
     m_filter_popup->hide();
-    m_page_at_close = m_model->getMonomerToolType();
+    if (m_model) {
+        m_page_at_close = m_model->getMonomerToolType();
+    }
     if (m_drawing_filter) {
         m_filter = *m_drawing_filter;
         m_drawing_filter.reset();
@@ -591,6 +665,10 @@ void MonomerDatabasePopup::onLoadLinkClicked()
     // Close the popup before the file chooser opens. It stays closed
     // afterwards, however the load turns out. The chooser and result dialogs
     // are parented to the popup's parent, since the popup is hidden.
+    if (m_target_type) {
+        emit loadRequested();
+        return;
+    }
     hide();
     load_monomer_database_from_file(parentWidget());
 }

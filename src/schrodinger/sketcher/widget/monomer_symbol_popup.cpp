@@ -180,14 +180,12 @@ void MonomerSymbolPopup::updateFromDatabase(
     // This is equivalent to checking whether getMonomerDatabaseFilter()
     // matches any of the table's monomers that aren't in this popup
     const auto& settings = get_page_settings(m_page);
-    auto symbols_it =
-        table_symbols.find({settings.polymer_type, m_natural_analog});
-    const bool show_monomer_db_button =
-        symbols_it != table_symbols.end() &&
-        std::ranges::any_of(symbols_it->second, [this, &settings](
-                                                    const auto& symbol) {
-            return !getIdForMonomer({symbol, settings.chain_type}).has_value();
-        });
+    std::vector<std::string> direct;
+    for (const auto& [id, monomer] : m_id_to_monomer) {
+        direct.push_back(monomer.symbol);
+    }
+    const bool show_monomer_db_button = has_extra_analogs(
+        table_symbols, {settings.polymer_type, m_natural_analog}, direct);
     if (show_monomer_db_button == m_monomer_db_button->isHidden()) {
         m_monomer_db_button->setHidden(!show_monomer_db_button);
         if (isVisible()) {

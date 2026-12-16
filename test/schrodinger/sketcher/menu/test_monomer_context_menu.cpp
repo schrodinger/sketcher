@@ -16,6 +16,7 @@
 #include <rdkit/GraphMol/Atom.h>
 #include <rdkit/GraphMol/ROMol.h>
 
+#include "../monomer_database_test_helpers.h"
 #include "../test_common.h"
 #include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
@@ -142,6 +143,136 @@ BOOST_AUTO_TEST_CASE(test_delete_emits_signal_with_context_atoms)
     BOOST_TEST(received == input);
 }
 
+BOOST_AUTO_TEST_CASE(database_choices)
+{
+    auto mol = rdkit_extensions::to_rdkit("PEPTIDE1{D.G}$$$$V2.0");
+    TestMonomerContextMenu menu;
+    menu.setContextItems(atoms_from(*mol, {0, 1}), {}, {}, {}, {});
+    menu.updateActions();
+    MutateRequestCapture capture;
+    capture.connectTo(menu);
+    auto* residues = find_action(menu, "Mutate Residue")->menu();
+    auto* unknown = find_action(*residues, "Unknown (X)");
+    BOOST_REQUIRE(unknown);
+    BOOST_TEST(!unknown->menu());
+    unknown->trigger();
+    BOOST_REQUIRE_EQUAL(capture.last_mutations.size(), 1u);
+    BOOST_TEST(capture.last_mutations.front().helm_symbol == "X");
+    auto* other = find_action(*residues, "Other...");
+    BOOST_REQUIRE(other && other->isVisible());
+    BOOST_CHECK(residues->actions().last() == other);
+    BOOST_TEST(
+        residues->actions().at(residues->actions().size() - 2)->isSeparator());
+    auto* ala = find_action(*residues, "Alanine (A)")->menu();
+    auto* analog = find_action(*ala, "Other Analog...");
+    BOOST_REQUIRE(analog);
+    BOOST_TEST(!analog->isVisible());
+    {
+        CustomDbScope db(
+            R"([{"symbol":"pepA","polymer_type":"PEPTIDE","natural_analog":"A",
+        "smiles":"CC","name":"Custom","monomer_type":"backbone","author":"test"}])");
+        BOOST_REQUIRE(analog->isVisible());
+        BOOST_TEST(
+            !ala->actions().at(ala->actions().size() - 2)->isSeparator());
+        TestMonomerContextMenu preloaded;
+        auto* palette =
+            find_action(*find_action(preloaded, "Mutate Residue")->menu(),
+                        "Alanine (A)")
+                ->menu();
+        for (auto* action : palette->actions()) {
+            BOOST_CHECK(!action->text().startsWith("pepA"));
+        }
+        auto* submenu = analog->menu();
+        menu.popup({100, 100});
+        auto open = [](QMenu& parent, QAction* action) {
+            parent.setActiveAction(action);
+            QTest::keyClick(&parent, Qt::Key_Right);
+            QApplication::processEvents();
+            BOOST_REQUIRE(action->menu()->isVisible());
+        };
+        open(menu, residues->menuAction());
+        open(*residues, ala->menuAction());
+        open(*ala, analog);
+        QApplication::processEvents();
+        auto* browser = submenu->findChild<MonomerDatabasePopup*>();
+        BOOST_REQUIRE(browser && browser->isVisible());
+        BOOST_TEST(browser->isMutationMode());
+        BOOST_TEST(
+            !browser->findChild<QWidget*>("monomer_db_title_bar")->isVisible());
+        auto* structure_frame =
+            browser->findChild<QWidget*>("monomer_db_image_frame");
+        BOOST_REQUIRE(structure_frame);
+        BOOST_TEST(structure_frame->isHidden());
+        BOOST_TEST(browser->getFilter().getSpecificNaturalAnalog() == "A");
+        auto* table = get_monomer_db_table(*browser);
+        BOOST_CHECK(!find_monomer_db_row(*table, "am"));
+        click_monomer_db_row(*table, "pepA");
+        BOOST_TEST(!submenu->isVisible());
+        BOOST_TEST(!menu.isVisible());
+        BOOST_REQUIRE_EQUAL(capture.call_count, 2);
+        BOOST_TEST(capture.last_mutations.front().helm_symbol == "pepA");
+        BOOST_TEST(capture.last_mutations.front().atoms.size() == 2u);
+        menu.popup({100, 100});
+        open(menu, residues->menuAction());
+        open(*residues, other);
+        QApplication::processEvents();
+        BOOST_CHECK(other->menu()->findChild<MonomerDatabasePopup*>() ==
+                    browser);
+        BOOST_REQUIRE(find_monomer_db_row(*table, "am").has_value());
+        browser->findChild<QToolButton*>("monomer_db_close_link")->click();
+        BOOST_TEST(!other->menu()->isVisible());
+        BOOST_TEST(residues->isVisible());
+        menu.close();
+    }
+    BOOST_TEST(!analog->isVisible());
+}
+
+BOOST_AUTO_TEST_CASE(backbone_database_choices)
+{
+    CustomDbScope db(R"([
+      {"symbol":"fooR","polymer_type":"RNA","natural_analog":"R","smiles":"CC","name":"Sugar","monomer_type":"backbone","author":"test"},
+      {"symbol":"fooP","polymer_type":"RNA","natural_analog":"P","smiles":"CN","name":"Phosphate","monomer_type":"backbone","author":"test"},
+      {"symbol":"fooA","polymer_type":"RNA","natural_analog":"A","smiles":"CO","name":"Base","monomer_type":"branch","author":"test"}])");
+    TestMonomerContextMenu menu;
+    auto mol = rdkit_extensions::to_rdkit("RNA1{R(A)P.R(C)}$$$$V2.0");
+    for (const auto* atom : mol->atoms()) {
+        menu.setContextItems({atom}, {}, {}, {}, {}, atom);
+        menu.updateActions();
+        if (get_monomer_type(atom) == MonomerType::NA_BASE) {
+            auto* bases = find_action(menu, "Mutate Base")->menu();
+            auto* adenine = find_action(*bases, "Adenine (A)")->menu();
+            BOOST_TEST(find_action(*adenine, "Other Analog...")->isVisible());
+            BOOST_TEST(find_action(*bases, "Other...")->isVisible());
+            continue;
+        }
+        BOOST_TEST(!find_action(menu, "Mutate Sugar")->isVisible());
+        BOOST_TEST(!find_action(menu, "Mutate Phosphate")->isVisible());
+        int visible = 0;
+        for (auto* action : menu.actions()) {
+            if (action->text() == "Other Analog..." && action->isVisible()) {
+                ++visible;
+                action->menu()->popup({100, 100});
+                QApplication::processEvents();
+                auto* browser =
+                    action->menu()->findChild<MonomerDatabasePopup*>();
+                BOOST_REQUIRE(browser);
+                BOOST_TEST(browser->getFilter().getSpecificNaturalAnalog() ==
+                           get_monomer_res_name(atom));
+                action->menu()->hide();
+            }
+        }
+        BOOST_TEST(visible == 1);
+    }
+    auto custom = rdkit_extensions::to_rdkit("RNA1{[fooR]}$$$$V2.0");
+    menu.setContextItems(atoms_from(*custom, {0}), {}, {}, {}, {});
+    menu.updateActions();
+    auto* sugars = find_action(menu, "Mutate Sugar");
+    BOOST_REQUIRE(sugars->isVisible());
+    BOOST_CHECK(find_action(*sugars->menu(), "R"));
+    BOOST_CHECK(find_action(*sugars->menu(), "dR"));
+    BOOST_TEST(find_action(*sugars->menu(), "Other Analog...")->isVisible());
+}
+
 /**
  * On a peptide selection, all AA-specific actions are visible alongside
  * Delete. Protonate is permanently disabled. Mutate Residue is a
@@ -178,7 +309,7 @@ BOOST_AUTO_TEST_CASE(test_actions_for_peptide_selection)
                menu.actions().indexOf(mutate) + 1);
 
     BOOST_REQUIRE(mutate->menu() != nullptr);
-    BOOST_TEST(mutate->menu()->actions().size() == 21u);
+    BOOST_TEST(mutate->menu()->actions().size() == 23u);
 }
 
 /**
@@ -753,7 +884,7 @@ BOOST_AUTO_TEST_CASE(test_mutate_base_submenu_structure)
     auto* mutate = find_action(menu, "Mutate Base");
     BOOST_REQUIRE(mutate != nullptr);
     BOOST_REQUIRE(mutate->menu() != nullptr);
-    BOOST_TEST(mutate->menu()->actions().size() == 5u);
+    BOOST_TEST(mutate->menu()->actions().size() == 7u);
 
     for (auto* expected : {"Adenine (A)", "Cytosine (C)", "Guanine (G)",
                            "Uracil (U)", "Thymine (T)"}) {

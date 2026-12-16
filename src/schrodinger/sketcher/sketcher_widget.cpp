@@ -456,6 +456,7 @@ void SketcherWidget::setLoadMonomerDatabaseVisible(const bool visible)
 {
     m_ui->top_bar_wdg->setLoadMonomerDatabaseVisible(visible);
     m_ui->side_bar_wdg->setLoadMonomerDatabaseVisible(visible);
+    m_monomer_context_menu->setLoadDatabaseVisible(visible);
 }
 
 static std::unordered_set<const RDKit::Atom*>
