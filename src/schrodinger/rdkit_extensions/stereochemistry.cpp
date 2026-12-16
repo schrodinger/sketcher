@@ -1,5 +1,9 @@
 #include "schrodinger/rdkit_extensions/stereochemistry.h"
 
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #include <rdkit/GraphMol/GraphMol.h>
 #include <rdkit/GraphMol/Chirality.h>
 #include <rdkit/GraphMol/StereoGroup.h>
@@ -187,6 +191,68 @@ void wedgeMolBonds(RDKit::ROMol& mol, const RDKit::Conformer* conf,
     for (auto bond : attachment_dummy_bonds) {
         bond->setBondType(RDKit::Bond::SINGLE);
     }
+}
+
+void copyWedgesFromMapping(RDKit::ROMol& mol, const RDKit::ROMol& template_mol,
+                           const std::vector<int>& template_to_mol)
+{
+    if (template_to_mol.size() != template_mol.getNumAtoms()) {
+        throw std::invalid_argument(
+            "The mapping must have one entry per template atom");
+    }
+    if (mol.getNumConformers() == 0 || template_mol.getNumConformers() == 0) {
+        throw std::invalid_argument("Both molecules must have 2D coordinates");
+    }
+    if (mol.getConformer().is3D() || template_mol.getConformer().is3D()) {
+        throw std::invalid_argument(
+            "Both molecules must have 2D coordinates, not 3D");
+    }
+    for (size_t i = 0; i < template_to_mol.size(); ++i) {
+        if (template_to_mol[i] >= 0 &&
+            static_cast<unsigned int>(template_to_mol[i]) >=
+                mol.getNumAtoms()) {
+            throw std::invalid_argument("Atom index out of range at mapping "
+                                        "position " +
+                                        std::to_string(i));
+        }
+    }
+
+    // clear any stale wedges so that only the template's wedges are used
+    RDKit::ClearSingleBondDirFlags(mol);
+    RDKit::Chirality::clearMolBlockWedgingInfo(mol);
+
+    const auto* conf = &mol.getConformer();
+    std::vector<bool> atom_has_wedge(mol.getNumAtoms(), false);
+    for (auto template_bond : template_mol.bonds()) {
+        if (!is_wedge_or_dash(*template_bond)) {
+            continue;
+        }
+        auto mapped_center = template_to_mol[template_bond->getBeginAtomIdx()];
+        auto mapped_other = template_to_mol[template_bond->getEndAtomIdx()];
+        if (mapped_center < 0 || mapped_other < 0) {
+            continue;
+        }
+        unsigned int center_idx = mapped_center;
+        if (atom_has_wedge[center_idx] ||
+            !has_tetrahedral_chiral_tag(*mol.getAtomWithIdx(center_idx))) {
+            continue;
+        }
+        auto bond = mol.getBondBetweenAtoms(
+            center_idx, static_cast<unsigned int>(mapped_other));
+        if (bond == nullptr || bond->getBondType() != RDKit::Bond::SINGLE) {
+            continue;
+        }
+        if (bond->getBeginAtomIdx() != center_idx) {
+            // wedges must begin at the stereocenter. Reverse the bond in place
+            // so that bond indices don't change.
+            bond->setEndAtomIdx(bond->getBeginAtomIdx());
+            bond->setBeginAtomIdx(center_idx);
+        }
+        RDKit::Chirality::wedgeBond(bond, center_idx, conf);
+        atom_has_wedge[center_idx] = is_wedge_or_dash(*bond);
+    }
+
+    wedgeMolBonds(mol, conf, /*keep_existing_wedges=*/true);
 }
 
 } // namespace rdkit_extensions
