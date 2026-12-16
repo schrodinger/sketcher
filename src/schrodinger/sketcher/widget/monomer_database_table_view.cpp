@@ -180,14 +180,19 @@ MonomerDatabaseTableView::getStructureToolTip(const QModelIndex& index) const
     if (picture.isNull()) {
         return {};
     }
-    auto image = render_picture_to_pixmap(picture, MONOMER_PREVIEW_SIZE, 1.0);
+    // Match the screen's pixel density and keep the HTML size in logical
+    // pixels.
+    auto image = render_picture_to_pixmap(picture, MONOMER_PREVIEW_SIZE,
+                                          devicePixelRatioF());
     QBuffer buffer;
     buffer.open(QIODevice::WriteOnly);
     image.save(&buffer, "PNG");
     return QString("<p align='center'>"
-                   "<img src='data:image/png;base64,%1'>"
-                   "<br>%2</p>")
-        .arg(QString::fromLatin1(buffer.data().toBase64()),
+                   "<img width='%1' height='%2' src='data:image/png;base64,%3'>"
+                   "<br>%4</p>")
+        .arg(QString::number(MONOMER_PREVIEW_SIZE.width()),
+             QString::number(MONOMER_PREVIEW_SIZE.height()),
+             QString::fromLatin1(buffer.data().toBase64()),
              get_monomer_db_tool_tip_text(info).toHtmlEscaped());
 }
 

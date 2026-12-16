@@ -46,6 +46,7 @@
 #include "schrodinger/sketcher/widget/monomer_database_filter_popup.h"
 #include "schrodinger/sketcher/widget/monomer_database_last_used_button.h"
 #include "schrodinger/sketcher/widget/monomer_database_popup.h"
+#include "schrodinger/sketcher/widget/monomer_database_preview.h"
 #include "schrodinger/sketcher/widget/monomer_database_table_view.h"
 #include "schrodinger/sketcher/widget/monomer_tool_widget.h"
 #include "schrodinger/sketcher/widget/multi_select_combo_box.h"
@@ -1510,6 +1511,31 @@ BOOST_AUTO_TEST_CASE(bounds)
     BOOST_TEST(popup->size() == popup->minimumSizeHint());
     BOOST_TEST(popup->pos() == tiny_bounds.topLeft());
     popup->hide();
+}
+
+BOOST_AUTO_TEST_CASE(tooltip_image_resolution)
+{
+    PopupFixture fixture;
+    load_custom_monomers(TEST_MONOMERS_JSON, NUM_TEST_MONOMERS);
+    auto* popup = fixture.openPopup();
+    const auto* table =
+        qobject_cast<MonomerDatabaseTableView*>(get_monomer_db_table(*popup));
+    BOOST_REQUIRE(table);
+    const auto row = find_monomer_db_row(*table, "pepX");
+    BOOST_REQUIRE(row.has_value());
+    const auto tooltip =
+        table->getStructureToolTip(table->model()->index(*row, 0));
+    const auto image_tag =
+        QString("<img width='%1' height='%2' src='data:image/png;base64,")
+            .arg(MONOMER_PREVIEW_SIZE.width())
+            .arg(MONOMER_PREVIEW_SIZE.height());
+    BOOST_REQUIRE(tooltip.contains(image_tag));
+    const auto png_data =
+        tooltip.section(image_tag, 1).section('\'', 0).toLatin1();
+    const auto image =
+        QImage::fromData(QByteArray::fromBase64(png_data), "PNG");
+    BOOST_TEST(image.size() ==
+               MONOMER_PREVIEW_SIZE * table->devicePixelRatioF());
 }
 
 /**
