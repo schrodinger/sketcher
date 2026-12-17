@@ -1024,6 +1024,11 @@ bool AtomItem::labelIsVisible() const
     return m_label_is_visible;
 }
 
+bool AtomItem::valenceErrorIsVisible() const
+{
+    return m_valence_error_is_visible;
+}
+
 void AtomItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
                      QWidget* widget)
 {

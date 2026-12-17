@@ -529,9 +529,22 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
 {
     Q_ASSERT(!m_allow_edits);
     auto undo_snapshot = takeSnapshot();
+    const bool molecule_changed = to_be_changed & WhatChanged::MOLECULE;
+    std::vector<std::pair<AtomTag, const RDKit::Atom*>> atoms_with_fixed_hs;
+    if (molecule_changed) {
+        atoms_with_fixed_hs = getValidAtomsWithFixedHs();
+    }
     m_allow_edits = true;
     do_func();
-    if (to_be_changed & WhatChanged::MOLECULE) {
+    if (molecule_changed) {
+        // This must happen before update_molecule_on_change, since stereo
+        // perception depends on H counts. It can't happen inside
+        // update_molecule_on_change, since it needs the pre-edit state and it
+        // changes the chemistry, which must happen before the redo snapshot is
+        // taken. (update_molecule_on_change is also called when coordinates
+        // change, including during undo, where a chemistry change wouldn't be
+        // undoable.)
+        releaseFixedHsCausingNewValenceViolations(atoms_with_fixed_hs);
         update_molecule_on_change(m_mol);
     }
     // We don't need to call updateNonMolecularMetadata here since
@@ -567,6 +580,42 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
         }
     };
     doCommand(redo, undo, description);
+}
+
+std::vector<std::pair<AtomTag, const RDKit::Atom*>>
+MolModel::getValidAtomsWithFixedHs() const
+{
+    std::vector<std::pair<AtomTag, const RDKit::Atom*>> atoms;
+    for (const auto* atom : m_mol.atoms()) {
+        if (atom->getNumExplicitHs() > 0 && !atom->hasQuery() &&
+            !atom->hasValenceViolation()) {
+            atoms.emplace_back(getTagForAtom(atom), atom);
+        }
+    }
+    return atoms;
+}
+
+void MolModel::releaseFixedHsCausingNewValenceViolations(
+    const std::vector<std::pair<AtomTag, const RDKit::Atom*>>&
+        atoms_before_edit)
+{
+    Q_ASSERT(m_allow_edits);
+    for (auto [atom_tag, atom_before_edit] : atoms_before_edit) {
+        if (!m_mol.hasAtomBookmark(atom_tag)) {
+            continue; // the atom was removed
+        }
+        auto* atom = m_mol.getUniqueAtomWithBookmark(atom_tag);
+        if (atom != atom_before_edit) {
+            // The atom was replaced (e.g. mutated), so it brings its own H
+            // count. (RDKit copies the new atom before deleting the old one,
+            // so a single replacement can't reuse the old address.)
+            continue;
+        }
+        atom->updatePropertyCache(/* strict = */ false);
+        if (atom->hasValenceViolation()) {
+            rdkit_extensions::release_h_count_causing_valence_violation(*atom);
+        }
+    }
 }
 
 MolModelSnapshot MolModel::takeSnapshot() const

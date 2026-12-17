@@ -750,6 +750,336 @@ BOOST_AUTO_TEST_CASE(test_addBond)
     BOOST_TEST(bond->getBondDir() == RDKit::Bond::BondDir::BEGINDASH);
 }
 
+/**
+ * Add a carbon bonded to the specified atom, either by adding a new bonded atom
+ * or by adding an unbonded atom and then bonding it to the specified atom.
+ * @param offset The position of the new atom relative to the specified atom
+ * @return the index of the new atom
+ */
+static unsigned int
+add_carbon_bonded_to(MolModel& model, const unsigned int atom_idx,
+                     const bool use_existing_atom,
+                     const RDGeom::Point3D& offset = RDGeom::Point3D(1.5, 0, 0))
+{
+    const auto* mol = model.getMol();
+    const auto new_atom_idx = mol->getNumAtoms();
+    const auto new_position = mol->getConformer().getAtomPos(atom_idx) + offset;
+    if (use_existing_atom) {
+        model.addAtom(Element::C, new_position);
+        model.addBond(mol->getAtomWithIdx(new_atom_idx),
+                      mol->getAtomWithIdx(atom_idx), RDKit::Bond::SINGLE);
+    } else {
+        model.addAtom(Element::C, new_position, mol->getAtomWithIdx(atom_idx));
+    }
+    BOOST_REQUIRE(mol->getBondBetweenAtoms(atom_idx, new_atom_idx));
+    return new_atom_idx;
+}
+
+/**
+ * Proline, written as SMILES and as a molblock with a wedged stereocenter.
+ * Both the SMILES and molblock parsers give the stereocenter a fixed H count.
+ */
+static const std::vector<std::string> proline_inputs{"O=C(O)[C@@H]1CCCN1",
+                                                     R"(
+     RDKit          2D
+
+  8  8  0  0  0  0  0  0  0  0999 V2000
+    2.2975   -1.2990    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+    1.5475   -0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    2.2975    1.2990    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0475   -0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+   -0.8342    1.2135    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+   -2.2608    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+   -2.2608   -0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+   -0.8342   -1.2135    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  2  0
+  2  3  1  0
+  4  2  1  1
+  4  5  1  0
+  5  6  1  0
+  6  7  1  0
+  7  8  1  0
+  8  4  1  0
+M  END
+)"};
+
+BOOST_DATA_TEST_CASE(test_single_bond_replaces_bracket_h_on_carbon,
+                     boost::unit_test::data::make(proline_inputs) *
+                         boost::unit_test::data::make({false, true}),
+                     text, use_existing_atom)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, text);
+    const auto* mol = model.getMol();
+    const unsigned int center_idx = 3;
+    const auto* center = mol->getAtomWithIdx(center_idx);
+    const auto original_chiral_tag = center->getChiralTag();
+    BOOST_REQUIRE(original_chiral_tag != RDKit::Atom::CHI_UNSPECIFIED);
+    BOOST_REQUIRE_EQUAL(center->getNumImplicitHs(), 1);
+    BOOST_TEST(center->getNumExplicitHs() == 0);
+
+    add_carbon_bonded_to(model, center_idx, use_existing_atom);
+    center = mol->getAtomWithIdx(center_idx);
+    BOOST_TEST(center->getDegree() == 4);
+    BOOST_TEST(center->getTotalNumHs() == 0);
+    BOOST_TEST(!center->hasValenceViolation());
+    BOOST_CHECK(center->getChiralTag() != RDKit::Atom::CHI_UNSPECIFIED);
+
+    undo_stack.undo();
+    center = mol->getAtomWithIdx(center_idx);
+    BOOST_TEST(center->getDegree() == 3);
+    BOOST_TEST(center->getNumImplicitHs() == 1);
+    BOOST_CHECK(center->getChiralTag() == original_chiral_tag);
+
+    undo_stack.redo();
+    center = mol->getAtomWithIdx(center_idx);
+    BOOST_TEST(center->getTotalNumHs() == 0);
+    BOOST_TEST(!center->hasValenceViolation());
+}
+
+static const std::vector<std::tuple<std::string, unsigned int>>
+    smiles_with_redundant_h_counts{{"C[CH2]C", 2}, {"C=[CH]C", 1},
+                                   {"C[NH2]", 2},  {"C[OH]", 1},
+                                   {"C[SH]", 1},   {"C[NH3+]", 3}};
+
+BOOST_DATA_TEST_CASE(
+    test_imported_h_count_tracks_new_bond,
+    boost::unit_test::data::make(smiles_with_redundant_h_counts), smiles,
+    initial_hs)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, smiles);
+    const auto* mol = model.getMol();
+    const auto* atom = mol->getAtomWithIdx(1);
+    BOOST_TEST(atom->getNumImplicitHs() == initial_hs);
+    BOOST_TEST(atom->getNumExplicitHs() == 0);
+
+    model.addAtom(Element::C, RDGeom::Point3D(0, 1.5, 0), atom);
+    atom = mol->getAtomWithIdx(1);
+    BOOST_TEST(atom->getTotalNumHs() == initial_hs - 1);
+    BOOST_TEST(!atom->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_imported_h_counts_track_bond_order_and_charge)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "C[CH2][NH2]");
+    const auto* mol = model.getMol();
+    model.mutateBonds({mol->getBondBetweenAtoms(0, 1)}, BondTool::DOUBLE);
+    const auto* carbon = mol->getAtomWithIdx(1);
+    BOOST_TEST(carbon->getTotalNumHs() == 1);
+    BOOST_TEST(!carbon->hasValenceViolation());
+
+    model.setAtomCharge(mol->getAtomWithIdx(2), -1);
+    const auto* nitrogen = mol->getAtomWithIdx(2);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_remove_explicit_h_at_stereocenter)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "F[C@H](Cl)Br");
+    const auto* mol = model.getMol();
+    model.updateExplicitHs(ExplicitHActions::ADD);
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 5);
+    model.updateExplicitHs(ExplicitHActions::REMOVE);
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 4);
+    const auto* carbon = mol->getAtomWithIdx(1);
+    BOOST_TEST(carbon->getNumImplicitHs() == 1);
+    BOOST_TEST(carbon->getNumExplicitHs() == 0);
+}
+
+static const std::vector<std::tuple<std::string, unsigned int>>
+    smiles_with_aromatic_nh{
+        {"c1cc[nH]c1", 3}, {"c1ccc2[nH]ccc2c1", 4}, {"O=c1cc[nH]cc1", 4}};
+
+BOOST_DATA_TEST_CASE(test_aromatic_nh_releases_h_for_new_bond,
+                     boost::unit_test::data::make(smiles_with_aromatic_nh) *
+                         boost::unit_test::data::make({false, true}),
+                     smiles, nitrogen_idx, use_existing_atom)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, smiles);
+    const auto* mol = model.getMol();
+    const auto* nitrogen = mol->getAtomWithIdx(nitrogen_idx);
+    BOOST_REQUIRE(nitrogen->getAtomicNum() == 7);
+    BOOST_REQUIRE(nitrogen->getIsAromatic());
+    BOOST_REQUIRE_EQUAL(nitrogen->getNumExplicitHs(), 1);
+    BOOST_REQUIRE(!nitrogen->hasValenceViolation());
+
+    add_carbon_bonded_to(model, nitrogen_idx, use_existing_atom);
+    nitrogen = mol->getAtomWithIdx(nitrogen_idx);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+    BOOST_TEST(nitrogen->getIsAromatic());
+    BOOST_TEST(nitrogen->getNoImplicit());
+
+    undo_stack.undo();
+    nitrogen = mol->getAtomWithIdx(nitrogen_idx);
+    BOOST_TEST(nitrogen->getDegree() == 2);
+    BOOST_TEST(nitrogen->getNumExplicitHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+
+    undo_stack.redo();
+    nitrogen = mol->getAtomWithIdx(nitrogen_idx);
+    BOOST_TEST(nitrogen->getDegree() == 3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_aromatic_nh_releases_h_for_charge)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1cc[nH]c1");
+    const auto* mol = model.getMol();
+    model.setAtomCharge(mol->getAtomWithIdx(3), -1);
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getFormalCharge() == -1);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_aromatic_nh_releases_h_for_bond_order)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1cc[nH]c1");
+    const auto* mol = model.getMol();
+    // Note that RWMol::replaceBond already drops an H from an aromatic atom
+    // when one of its aromatic bonds is replaced
+    model.mutateBonds({mol->getBondBetweenAtoms(3, 4)}, BondTool::DOUBLE);
+    BOOST_REQUIRE(mol->getBondBetweenAtoms(3, 4)->getBondType() ==
+                  RDKit::Bond::DOUBLE);
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_kekulized_nh_regains_h_after_erase)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1cc[nH]c1");
+    const auto* mol = model.getMol();
+    model.kekulize();
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_REQUIRE(!nitrogen->getIsAromatic());
+    // Kekulization already lets RDKit infer the H count
+    BOOST_TEST(nitrogen->getNumExplicitHs() == 0);
+    BOOST_TEST(!nitrogen->getNoImplicit());
+    BOOST_REQUIRE_EQUAL(nitrogen->getTotalNumHs(), 1);
+
+    const auto new_atom_idx = add_carbon_bonded_to(model, 3, false);
+    nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+
+    model.remove({mol->getAtomWithIdx(new_atom_idx)}, {}, {}, {}, {});
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 5);
+    nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_hypervalent_h_count_with_new_bond)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "C[SH3]");
+    const auto* mol = model.getMol();
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(1)->getTotalNumHs(), 3);
+    BOOST_REQUIRE(!mol->getAtomWithIdx(1)->hasValenceViolation());
+
+    // RDKit allows any S valence up to 6, so this isn't a violation and the H
+    // count is unchanged
+    add_carbon_bonded_to(model, 1, false);
+    const auto* sulfur = mol->getAtomWithIdx(1);
+    BOOST_TEST(sulfur->getTotalNumHs() == 3);
+    BOOST_TEST(!sulfur->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_hypervalent_h_count_released_for_new_bond)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "C[PH4]");
+    const auto* mol = model.getMol();
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(1)->getTotalNumHs(), 4);
+    BOOST_REQUIRE(!mol->getAtomWithIdx(1)->hasValenceViolation());
+
+    // RDKit would infer one H for a divalent P, so the H count stays fixed
+    add_carbon_bonded_to(model, 1, false);
+    const auto* phosphorus = mol->getAtomWithIdx(1);
+    BOOST_TEST(phosphorus->getTotalNumHs() == 3);
+    BOOST_TEST(phosphorus->getNoImplicit());
+    BOOST_TEST(!phosphorus->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_radical_h_count_with_new_bonds)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "C[CH2]");
+    const auto* mol = model.getMol();
+    const auto* carbon = mol->getAtomWithIdx(1);
+    BOOST_REQUIRE_EQUAL(carbon->getNumRadicalElectrons(), 1);
+    BOOST_REQUIRE_EQUAL(carbon->getNumExplicitHs(), 2);
+
+    // RDKit doesn't count the radical toward the valence, so there's no
+    // violation and the H count is unchanged
+    add_carbon_bonded_to(model, 1, false);
+    carbon = mol->getAtomWithIdx(1);
+    BOOST_TEST(carbon->getTotalNumHs() == 2);
+    BOOST_TEST(carbon->getNumRadicalElectrons() == 1);
+    BOOST_TEST(!carbon->hasValenceViolation());
+
+    // A fourth heavy-atom neighbor gives a violation, so an H is dropped. The
+    // remaining H stays fixed since RDKit doesn't infer Hs for radicals.
+    add_carbon_bonded_to(model, 1, false, RDGeom::Point3D(0, 1.5, 0));
+    carbon = mol->getAtomWithIdx(1);
+    BOOST_TEST(carbon->getTotalNumHs() == 1);
+    BOOST_TEST(carbon->getNoImplicit());
+    BOOST_TEST(carbon->getNumRadicalElectrons() == 1);
+    BOOST_TEST(!carbon->hasValenceViolation());
+}
+
+BOOST_DATA_TEST_CASE(test_imported_valence_violation_is_kept,
+                     boost::unit_test::data::make({0u, 1u}), edited_idx)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "[CH4]C");
+    const auto* mol = model.getMol();
+    BOOST_REQUIRE(mol->getAtomWithIdx(0)->hasValenceViolation());
+    add_carbon_bonded_to(model, edited_idx, false);
+    const auto* carbon = mol->getAtomWithIdx(0);
+    BOOST_TEST(carbon->getNumExplicitHs() == 4);
+    BOOST_TEST(carbon->getNoImplicit());
+    BOOST_TEST(carbon->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_h_count_query_is_kept_for_new_bond)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "[CH3]C", Format::SMARTS);
+    const auto* mol = model.getMol();
+    BOOST_REQUIRE(mol->getAtomWithIdx(0)->hasQuery());
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(0)->getNumExplicitHs(), 3);
+    add_carbon_bonded_to(model, 0, false);
+    const auto* atom = mol->getAtomWithIdx(0);
+    BOOST_TEST(atom->hasQuery());
+    BOOST_TEST(atom->getNumExplicitHs() == 3);
+    BOOST_TEST(atom->getNoImplicit());
+}
+
 BOOST_AUTO_TEST_CASE(test_addBond_query)
 {
     QUndoStack undo_stack;

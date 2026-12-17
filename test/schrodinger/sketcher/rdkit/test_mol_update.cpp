@@ -92,6 +92,54 @@ M  V30 END CTAB
 M  END
 )";
 
+/**
+ * Note that [nH] intentionally keeps its fixed H count on import. If an edit
+ * later gives it a valence violation, MolModel releases the H using
+ * rdkit_extensions::release_h_count_causing_valence_violation.
+ */
+BOOST_DATA_TEST_CASE(test_prepare_mol_preserves_explicit_h_counts,
+                     bdata::make({"[nH]1cccc1", "[nH+]1ccccc1", "[CH3]",
+                                  "[PH4]C", "[CH4]C"}),
+                     smiles)
+{
+    auto mol =
+        rdkit_extensions::to_rdkit(smiles, rdkit_extensions::Format::SMILES);
+    const auto* atom = mol->getAtomWithIdx(0);
+    const auto explicit_hs = atom->getNumExplicitHs();
+    BOOST_REQUIRE(explicit_hs > 0);
+    const auto no_implicit = atom->getNoImplicit();
+    const auto valence = atom->getTotalValence();
+    const auto violation = atom->hasValenceViolation();
+
+    prepare_mol(*mol);
+    BOOST_TEST(atom->getNumExplicitHs() == explicit_hs);
+    BOOST_TEST(atom->getNoImplicit() == no_implicit);
+    BOOST_TEST(atom->getTotalValence() == valence);
+    BOOST_TEST(atom->hasValenceViolation() == violation);
+}
+
+BOOST_AUTO_TEST_CASE(test_prepare_mol_preserves_h_atoms)
+{
+    auto mol = get_prepared_mol_from_smiles("[2H][CH2][H:7]");
+    BOOST_REQUIRE(mol);
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 3);
+    BOOST_TEST(mol->getAtomWithIdx(0)->getIsotope() == 2);
+    BOOST_TEST(mol->getAtomWithIdx(1)->getNumImplicitHs() == 2);
+    BOOST_TEST(mol->getAtomWithIdx(2)->getAtomMapNum() == 7);
+}
+
+BOOST_AUTO_TEST_CASE(test_prepare_mol_preserves_h_query)
+{
+    auto mol =
+        rdkit_extensions::to_rdkit("[CH3]C", rdkit_extensions::Format::SMARTS);
+    const auto* atom = mol->getAtomWithIdx(0);
+    BOOST_REQUIRE(atom->hasQuery());
+    BOOST_REQUIRE_EQUAL(atom->getNumExplicitHs(), 3);
+    prepare_mol(*mol);
+    BOOST_TEST(atom->getNumExplicitHs() == 3);
+    BOOST_TEST(atom->getNoImplicit());
+}
+
 BOOST_AUTO_TEST_CASE(test_update_mol_query_bonds_with_stereo_no_throw)
 {
     auto mol = rdkit_extensions::to_rdkit(

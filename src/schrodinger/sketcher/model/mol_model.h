@@ -1321,13 +1321,34 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * @param to_be_changed Whether do_func updates the RDKit molecule,
      * the non-molecular objects, or both.  If this value includes
      * WhatChanged::MOLECULE, then update_molecule_on_change() will be called
-     * automatically after do_func is executed.  If this value includes
+     * automatically after do_func is executed, as will
+     * releaseFixedHsCausingNewValenceViolations().  If this value includes
      * WhatChanged::NON_MOL_OBJS, then updateNonMolecularMetadata() will be
      * called automatically.
      */
     void doCommandUsingSnapshots(const std::function<void()> do_func,
                                  const QString& description,
                                  const WhatChangedType to_be_changed);
+
+    /**
+     * @return the tag and atom of every non-query atom that has a fixed
+     * (explicit) H count and no valence violation
+     */
+    std::vector<std::pair<AtomTag, const RDKit::Atom*>>
+    getValidAtomsWithFixedHs() const;
+
+    /**
+     * Remove fixed Hs from atoms that gained a valence violation during an
+     * edit. Atoms that were removed or replaced during the edit are skipped.
+     * See rdkit_extensions::release_h_count_causing_valence_violation for
+     * more information.
+     *
+     * @param atoms_before_edit The return value of getValidAtomsWithFixedHs
+     * from before the edit
+     */
+    void releaseFixedHsCausingNewValenceViolations(
+        const std::vector<std::pair<AtomTag, const RDKit::Atom*>>&
+            atoms_before_edit);
 
     /**
      * @return a copy of the MolModel state
