@@ -1105,6 +1105,22 @@ void SketcherWidget::connectTopBarSlots()
 
 void SketcherWidget::connectSideBarSlots()
 {
+    connect(m_ui->side_bar_wdg, &SketcherSideBar::toolSetRequested, this,
+            [this](ToolSet tool_set) {
+                if (m_mol_model->isEmpty()) {
+                    m_sketcher_model->setValue(ModelKey::TOOL_SET, tool_set);
+                    return;
+                }
+                // The model change synchronizes the tools, including on
+                // undo/redo.
+                try {
+                    m_mol_model->convertBetweenAtomisticAndMonomeric();
+                } catch (const std::exception& exc) {
+                    m_ui->side_bar_wdg->updateWidgetsEnabled();
+                    show_error_dialog("Conversion Error", exc.what(), window());
+                }
+            });
+
     // Connect "Select Options" widget
     connect(m_ui->side_bar_wdg, &SketcherSideBar::selectAllRequested,
             m_mol_model, &MolModel::selectAll);
@@ -2048,6 +2064,8 @@ void SketcherWidget::onMolModelChanged(const bool molecule_changed)
     // allow the workspace to contain both atomistic and monomeric models at
     // the same time; it must be one or the other (or empty).
     std::unordered_map<ModelKey, QVariant> kv_pairs;
+    kv_pairs.emplace(ModelKey::HAS_REACTION_OBJECTS,
+                     m_mol_model->hasReactionObjects());
     auto interface = m_sketcher_model->getInterfaceType();
     if (m_mol_model->isEmpty()) {
         kv_pairs.emplace(ModelKey::MOLECULE_TYPE,

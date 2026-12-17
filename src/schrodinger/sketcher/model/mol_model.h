@@ -102,11 +102,15 @@ struct HighlightingInfo {
     QColor color;
 };
 
+struct AtomisticMonomericConversionCache;
+
 /**
  * A copy of a MolModel state
  */
 struct MolModelSnapshot {
     RDKit::RWMol m_mol;
+    std::shared_ptr<const AtomisticMonomericConversionCache>
+        m_atomistic_monomeric_conversion_cache;
     std::vector<NonMolecularObject> m_pluses;
     std::optional<NonMolecularObject> m_arrow;
     std::unordered_set<AtomTag> m_selected_atom_tags;
@@ -122,7 +126,9 @@ struct MolModelSnapshot {
         const std::unordered_set<BondTag>& selected_bond_tags,
         const std::unordered_set<SGroupTag>& selected_s_group_tags,
         const std::unordered_set<NonMolecularTag>& selected_non_molecular_tags,
-        const std::vector<HighlightingInfo>& m_highlighting_info);
+        const std::vector<HighlightingInfo>& m_highlighting_info,
+        std::shared_ptr<const AtomisticMonomericConversionCache>
+            atomistic_monomeric_conversion_cache);
 
     /**
      * @return Whether the selection in the other snapshot is identical to the
@@ -216,6 +222,12 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * plus signs.
      */
     bool hasMolecularObjects() const;
+
+    /// Whether the workspace contains a reaction arrow or any plus signs.
+    bool hasReactionObjects() const;
+
+    /// Undoably convert between atomistic and monomeric forms.
+    void convertBetweenAtomisticAndMonomeric();
 
     /**
      * @return whether anything (atoms, bonds, or non-molecular objects) is
@@ -1055,6 +1067,8 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
 
   protected:
     RDKit::RWMol m_mol = RDKit::RWMol();
+    std::shared_ptr<const AtomisticMonomericConversionCache>
+        m_atomistic_monomeric_conversion_cache;
     std::vector<NonMolecularObject> m_pluses;
     std::optional<NonMolecularObject> m_arrow;
     std::unordered_map<NonMolecularTag, NonMolecularObject*>
@@ -1324,10 +1338,13 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * automatically after do_func is executed.  If this value includes
      * WhatChanged::NON_MOL_OBJS, then updateNonMolecularMetadata() will be
      * called automatically.
+     * @param cache_conversion Remember both sides of an atomistic/monomeric
+     * conversion.
      */
     void doCommandUsingSnapshots(const std::function<void()> do_func,
                                  const QString& description,
-                                 const WhatChangedType to_be_changed);
+                                 const WhatChangedType to_be_changed,
+                                 bool cache_conversion = false);
 
     /**
      * @return a copy of the MolModel state
