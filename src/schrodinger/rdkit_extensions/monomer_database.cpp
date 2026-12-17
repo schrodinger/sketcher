@@ -38,6 +38,7 @@
 #include "sqlite3.h"
 
 #include "schrodinger/rdkit_extensions/capture_rdkit_log.h"
+#include "schrodinger/rdkit_extensions/lru_cache.h"
 #include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/rdkit_extensions/monomer_core_query.h"
@@ -54,6 +55,9 @@ using managed_stmt_t =
 namespace
 {
 using schrodinger::rdkit_extensions::MonomerInfo;
+
+// The maximum number of getMonomerInfo results to cache
+constexpr std::size_t MONOMER_INFO_CACHE_SIZE = 100;
 
 constexpr std::string_view monomer_defs_table{"monomer_definitions"};
 constexpr std::string_view analog_column{"NATURAL_ANALOG"};
@@ -955,7 +959,9 @@ boost::signals2::scoped_connection MonomerDatabase::subscribeToChanges(
 }
 
 MonomerDatabase::MonomerDatabase() :
-    m_core_monomers_db{create_default_monomers_db().release()}
+    m_core_monomers_db{create_default_monomers_db().release()},
+    m_monomer_info_cache{std::make_unique<LruCache<std::string, MonomerInfo>>(
+        MONOMER_INFO_CACHE_SIZE)}
 {
     if (auto path = getMonomerDbPath(); path.has_value()) {
         try {
@@ -1220,7 +1226,7 @@ MonomerInfo MonomerDatabase::getMonomerInfo(const std::string& monomer_id,
     const auto trimmed_id = boost::trim_copy(monomer_id);
     const auto cache_key =
         fmt::format("{}:{}", static_cast<int>(polymer_type), trimmed_id);
-    if (auto cached = m_monomer_info_cache->get(cache_key)) {
+    if (const auto* cached = m_monomer_info_cache->get(cache_key)) {
         return *cached;
     }
 
@@ -1922,7 +1928,7 @@ MonomerDatabase::getComplexMonomerQueries() const
 
 void MonomerDatabase::onDatabaseChanged()
 {
-    m_monomer_info_cache.emplace(MONOMER_INFO_CACHE_SIZE);
+    m_monomer_info_cache->clear();
     m_enumerated_core_smiles_cache.reset();
     m_monomer_smiles_signature_cache.clear();
     m_core_rgroup_smiles_cache.reset();
