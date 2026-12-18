@@ -15,7 +15,7 @@ import {
   undo,
   waitAtoms,
 } from './e2e_helpers.js';
-import { openMonomerSketcher } from './monomer_helpers.js';
+import { loadDatabase, openMonomerSketcher } from './monomer_helpers.js';
 
 const AG = 'PEPTIDE1{A.G}$$$$V2.0';
 
@@ -97,5 +97,36 @@ test.describe('SKETCH-2940 sidebar conversion', () => {
     expect(await getExportedHelm(page)).toBe(helm);
     await undo(page);
     await waitAtoms(page, 0);
+  });
+
+  test('a monomer database upload while atomistic updates the monomers restored by the next toggle', async ({
+    page,
+  }) => {
+    await openMonomerSketcher(page);
+    await loadDatabase(page, 'chem_monomers.json');
+    await loadStructure(page, 'CHEM1{[CHM2]}$$$$V2.0');
+    await waitAtoms(page, 1);
+    expect(await getExportedSmiles(page)).toBe('CC');
+    await clickWidget(page, 'atomistic_btn');
+    await expectToolSet(page, false);
+    await waitAtoms(page, 2);
+
+    // CHM2 now names the former CHM3, and the former CHM2 is RenamedCHM2.
+    // The atoms on the canvas don't use the database, so they stay the same.
+    await loadDatabase(page, 'reassigned_chem_monomers.json');
+    await waitAtoms(page, 2);
+    expect(await getExportedSmiles(page)).toBe('CC');
+
+    // Toggling back must not restore CHM2, which now names a different
+    // structure
+    await clickWidget(page, 'monomeric_btn');
+    await expectToolSet(page, true);
+    await waitAtoms(page, 1);
+    expect(await getExportedHelm(page)).toBe('CHEM1{[RenamedCHM2]}$$$$V2.0');
+    expect(await getExportedSmiles(page)).toBe('CC');
+    await clickWidget(page, 'atomistic_btn');
+    await expectToolSet(page, false);
+    await waitAtoms(page, 2);
+    expect(await getExportedSmiles(page)).toBe('CC');
   });
 });
