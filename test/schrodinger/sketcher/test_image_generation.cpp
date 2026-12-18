@@ -34,6 +34,7 @@
 #include "schrodinger/sketcher/molviewer/constants.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
 #include "schrodinger/sketcher/molviewer/monomer_attachment_point_labels.h"
+#include "schrodinger/sketcher/molviewer/monomer_constants.h"
 #include "shared_test_helpers.h"
 #include "test_common.h"
 
@@ -119,6 +120,70 @@ BOOST_AUTO_TEST_CASE(test_image_gen_keeps_smiles_monomers)
     BOOST_TEST(!text_svg.isEmpty());
     BOOST_CHECK(text_svg == mol_svg);
     BOOST_CHECK(text_svg != alanine_svg);
+}
+
+BOOST_AUTO_TEST_CASE(test_smiles_monomer_asterisks_are_centered)
+{
+    // SKETCH-2665: two connected inline CHEM monomers from the HELM gallery.
+    const std::string helm = "CHEM1{[[*:1]OCCCCC=C]}|"
+                             "CHEM2{[[*:2]C(=O)[C@H](C)N([*:1])CC]}$"
+                             "CHEM1,CHEM2,1:R1-1:R1$$$V2.0";
+    auto mol = rdkit_extensions::to_rdkit(helm);
+    rdkit_extensions::compute_monomer_mol_coords(*mol);
+    TestSketcherWidget widget;
+    widget.addFromString(helm);
+    RenderOptions opts;
+    opts.background_color = Qt::white;
+    // Work around QSvgRenderer interpreting the font-family list as one name.
+    QFont::insertSubstitutions(FONT_LIST.join(","), FONT_LIST);
+    for (bool widget_export : {false, true}) {
+        for (auto format : {ImageFormat::PNG, ImageFormat::SVG}) {
+            BOOST_TEST_CONTEXT("widget export " << widget_export << ", SVG "
+                                                << (format == ImageFormat::SVG))
+            {
+                const auto bytes = widget_export
+                                       ? widget.getImageBytes(format)
+                                       : get_image_bytes(*mol, format, opts);
+                QImage image;
+                if (format == ImageFormat::SVG) {
+                    QSvgRenderer renderer(bytes);
+                    BOOST_REQUIRE(renderer.isValid());
+                    image = QImage(renderer.defaultSize(),
+                                   QImage::Format_ARGB32_Premultiplied);
+                    image.fill(Qt::white);
+                    QPainter painter(&image);
+                    renderer.render(&painter);
+                } else {
+                    BOOST_REQUIRE(image.loadFromData(bytes, "PNG"));
+                }
+                // The beads are stacked vertically. Compare the painted ink
+                // and bead fill, independently of Qt's font metrics.
+                for (int bead = 0; bead < 2; ++bead) {
+                    QRect fill_bounds;
+                    QRect ink_bounds;
+                    for (int y = bead * image.height() / 2;
+                         y < (bead + 1) * image.height() / 2; ++y) {
+                        for (int x = 0; x < image.width(); ++x) {
+                            const auto color = image.pixelColor(x, y);
+                            const QRect pixel(x, y, 1, 1);
+                            if (color == CHEM_MONOMER_RECT_COLOR) {
+                                fill_bounds |= pixel;
+                            } else if (color == MONOMER_LABEL_TEXT_COLOR) {
+                                ink_bounds |= pixel;
+                            }
+                        }
+                    }
+                    BOOST_REQUIRE(!fill_bounds.isEmpty());
+                    BOOST_REQUIRE(!ink_bounds.isEmpty());
+                    const auto delta = QRectF(ink_bounds).center() -
+                                       QRectF(fill_bounds).center();
+                    // Allow one output pixel for rasterization rounding.
+                    BOOST_CHECK_SMALL(delta.x(), 1.0);
+                    BOOST_CHECK_SMALL(delta.y(), 1.0);
+                }
+            }
+        }
+    }
 }
 
 /**

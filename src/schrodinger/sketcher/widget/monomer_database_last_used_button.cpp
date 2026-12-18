@@ -77,7 +77,7 @@ void MonomerDatabaseLastUsedButton::paintEvent(QPaintEvent* event)
 
     const QRectF label_rect = rect();
     const auto left_baseline =
-        center_text_in_rect(m_elided_text, QFontMetricsF(font()), label_rect);
+        center_text_in_rect(m_elided_text, font(), label_rect);
     QPainterPath clip_path;
     clip_path.addRect(label_rect);
     paint_text_with_fade_out(

@@ -76,13 +76,14 @@ void paint_text_with_fade_out(QPainter& painter, const QString& elided_text,
     painter.fillPath(clipped_text_path, QBrush(gradient));
 }
 
-QPointF center_text_in_rect(const QString& text, const QFontMetricsF& fm,
+QPointF center_text_in_rect(const QString& text, const QFont& font,
                             const QRectF& rect)
 {
-    auto text_rect = fm.tightBoundingRect(text);
-    auto text_rect_origin_loc = -text_rect.bottomLeft();
-    text_rect.moveCenter(rect.center());
-    return text_rect.bottomLeft() + text_rect_origin_loc;
+    // tightBoundingRect can include the space down to the baseline for raised
+    // glyphs such as asterisks. Use their actual outlines to center the ink.
+    QPainterPath text_path;
+    text_path.addText(QPointF(), font, text);
+    return rect.center() - text_path.boundingRect().center();
 }
 
 } // namespace sketcher
