@@ -10,7 +10,6 @@ class QColor;
 class QFont;
 class QPainter;
 class QPainterPath;
-class QFontMetricsF;
 class QPointF;
 class QRectF;
 
@@ -62,7 +61,7 @@ paint_text_with_fade_out(QPainter& painter, const QString& elided_text,
  * point to pass to QPainter::drawText(QPointF, QString) in order to center the
  * text.
  * @param text The text to center
- * @param fm The font metrics for the font that will be used to render the text
+ * @param font The font that will be used to render the text
  * @param rect The rectangle to center the text in
  * @return The base line coordinate
  * @note If we instead painted our text by calling QPainter::drawText(rect,
@@ -74,10 +73,9 @@ paint_text_with_fade_out(QPainter& painter, const QString& elided_text,
  * purposes. With large font sizes, this leads to the descender sticking out of
  * the monomer's shape even though there's a fair bit of empty space above the
  * letter. This function avoids that problem by centering the text using the
- * actual size of the letters.
+ * actual outlines of the letters.
  */
-SKETCHER_API QPointF center_text_in_rect(const QString& text,
-                                         const QFontMetricsF& fm,
+SKETCHER_API QPointF center_text_in_rect(const QString& text, const QFont& font,
                                          const QRectF& rect);
 
 } // namespace sketcher

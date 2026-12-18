@@ -46,8 +46,8 @@ void ChemMonomerItem::updateCachedData()
                      MONOMER_SELECTION_HIGHLIGHTING_THICKNESS);
     set_path_to_rect(m_predictive_highlighting_path, border_rect,
                      MONOMER_PREDICTIVE_HIGHLIGHTING_THICKNESS);
-    m_main_label_left_baseline = center_text_in_rect(
-        m_main_label_text, m_fonts.m_main_label_fm, border_rect);
+    m_main_label_left_baseline =
+        center_text_in_rect(m_main_label_text, m_main_label_font, border_rect);
     m_bounding_rect = rect_expanded_by_half_pen_width(
         border_rect, CHEM_MONOMER_BORDER_LINE_WIDTH);
     set_path_to_rect(m_shape, border_rect,
