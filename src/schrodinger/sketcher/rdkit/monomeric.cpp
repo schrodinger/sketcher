@@ -127,8 +127,7 @@ void validate_monomers(const RDKit::ROMol& mol)
         } else {
             const auto chain_type = rdkit_extensions::getChainType(*monomer);
             // HELM unknown amino acids and bases have no database entry.
-            if ((chain_type == ChainType::PEPTIDE && label == "X") ||
-                (chain_type == ChainType::RNA && label == "N")) {
+            if (rdkit_extensions::is_unknown_monomer(label, chain_type)) {
                 continue;
             }
             if (!db.getMonomerSmiles(label, chain_type).has_value()) {
@@ -1609,6 +1608,17 @@ bool is_hydrogen_bond(const RDKit::Bond* const bond)
     std::string custom_linkage;
     bond->getPropIfPresent(CUSTOM_BOND, custom_linkage);
     return custom_linkage == HYDROGEN_BOND_LINKAGE;
+}
+
+void apply_monomer_replacements(
+    RDKit::ROMol& monomer_mol,
+    const std::vector<MonomerReplacement>& replacements)
+{
+    for (const auto& replacement : replacements) {
+        rdkit_extensions::mutateMonomer(monomer_mol, replacement.atom_idx,
+                                        replacement.helm_symbol,
+                                        replacement.is_smiles);
+    }
 }
 
 } // namespace sketcher

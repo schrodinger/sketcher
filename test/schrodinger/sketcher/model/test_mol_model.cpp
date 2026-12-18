@@ -4635,6 +4635,47 @@ BOOST_AUTO_TEST_CASE(test_mutateMonomers_peptide)
 }
 
 /**
+ * Verify that mutateMonomers changes only the specified monomers in a single
+ * undo command with the given description, and that it doesn't create an undo
+ * command if there's nothing to replace.
+ */
+BOOST_AUTO_TEST_CASE(test_mutateMonomers_replacements)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    import_mol_text(&model, "PEPTIDE1{A.G.L}$$$$V2.0");
+    const auto* mol = model.getMol();
+    const auto undo_count = undo_stack.count();
+
+    model.mutateMonomers({});
+    BOOST_TEST(undo_stack.count() == undo_count);
+
+    model.mutateMonomers({{0, "C", false}, {2, "V", false}},
+                         "Custom description");
+    BOOST_TEST(undo_stack.count() == undo_count + 1);
+    BOOST_TEST(undo_stack.undoText() == "Custom description");
+    std::vector<std::string> res_names;
+    for (const auto* atom : mol->atoms()) {
+        res_names.push_back(get_monomer_res_name(atom));
+    }
+    BOOST_TEST(res_names == (std::vector<std::string>{"C", "G", "V"}),
+               boost::test_tools::per_element());
+
+    model.mutateMonomers({{1, "A", false}});
+    BOOST_TEST(undo_stack.undoText() == "Mutate monomers");
+    BOOST_TEST(get_monomer_res_name(mol->getAtomWithIdx(1)) == "A");
+
+    undo_stack.undo();
+    undo_stack.undo();
+    res_names.clear();
+    for (const auto* atom : mol->atoms()) {
+        res_names.push_back(get_monomer_res_name(atom));
+    }
+    BOOST_TEST(res_names == (std::vector<std::string>{"A", "G", "L"}),
+               boost::test_tools::per_element());
+}
+
+/**
  * Verify that mutateMonomers with NA_BASE type only mutates bases and leaves
  * sugars and phosphates unchanged.
  */
