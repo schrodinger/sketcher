@@ -1117,7 +1117,13 @@ void SketcherWidget::connectSideBarSlots()
                     m_mol_model->convertBetweenAtomisticAndMonomeric();
                 } catch (const std::exception& exc) {
                     m_ui->side_bar_wdg->updateWidgetsEnabled();
-                    show_error_dialog("Conversion Error", exc.what(), window());
+                    // A failed conversion leaves the model unchanged
+                    const bool to_atomistic = m_mol_model->isMonomeric();
+                    auto text =
+                        QString("Could not convert this structure to %1:\n%2")
+                            .arg(to_atomistic ? "atomistic" : "monomeric",
+                                 exc.what());
+                    show_error_dialog("Conversion Error", text, window());
                 }
             });
 
