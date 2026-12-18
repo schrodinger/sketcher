@@ -11,7 +11,6 @@
 #include <cctype>
 #include <ranges>
 #include <unordered_map>
-#include <unordered_set>
 #include <boost/functional/hash.hpp>
 #include <fmt/format.h>
 #include <optional>
@@ -63,13 +62,6 @@ NucleicAcidMonomerType get_na_monomer_type(std::string_view residue_name,
 namespace
 {
 
-// R-group numbers found in a monomer SMILES (for example, R1 becomes 1).
-using AttachmentPoints = std::unordered_set<unsigned int>;
-// Parsed R-group numbers keyed by SMILES; nullopt means the SMILES did not
-// parse.
-using AttachmentPointCache =
-    std::unordered_map<std::string, std::optional<AttachmentPoints>>;
-
 std::pair<unsigned int, unsigned int> getAttchpts(const std::string& linkage)
 {
     // in form RX-RY, returns {X, Y}
@@ -120,8 +112,10 @@ unsigned int getAttachmentPointUseCount(const RDKit::Atom* monomer,
     return count;
 }
 
-std::optional<AttachmentPoints>
-parseMonomerAttachmentPoints(const std::string& monomer_smiles)
+// helper api to parse monomer SMILES to check is a given attachment point is
+// present.
+bool monomerSmilesHasAttachmentPoint(const std::string& monomer_smiles,
+                                     const std::string& attachment_point)
 {
     using namespace RDKit::v2::SmilesParse;
 
@@ -134,52 +128,36 @@ parseMonomerAttachmentPoints(const std::string& monomer_smiles)
 
     // it's unlikely we'll have invalid inline or database SMILES
     if (!atomistic_mol) {
-        [[unlikely]] return std::nullopt;
+        [[unlikely]] return false;
     }
 
-    AttachmentPoints points;
+    // assume this is a valid rgroup
+    unsigned int rgroup_num = std::stol(attachment_point.substr(1));
+
     unsigned int map_num;
     std::string rgroup_label;
     for (auto atom : atomistic_mol->atoms()) {
         if (atom->getPropIfPresent(RDKit::common_properties::molAtomMapNumber,
-                                   map_num)) {
-            points.insert(map_num);
+                                   map_num) &&
+            rgroup_num == map_num) {
+            return true;
         }
 
         if (atom->getPropIfPresent(RDKit::common_properties::atomLabel,
                                    rgroup_label) &&
-            rgroup_label.starts_with("_R")) {
-            points.insert(std::stol(rgroup_label.substr(2)));
+            rgroup_label.starts_with("_R") &&
+            std::stol(rgroup_label.substr(2)) == rgroup_num) {
+            return true;
         }
     }
 
-    return points;
-}
-
-bool monomerSmilesHasAttachmentPoint(const std::string& monomer_smiles,
-                                     const std::string& attachment_point,
-                                     AttachmentPointCache& cache)
-{
-    auto it = cache.find(monomer_smiles);
-    if (it == cache.end()) {
-        auto points = parseMonomerAttachmentPoints(monomer_smiles);
-        it = cache.emplace(monomer_smiles, std::move(points)).first;
-    }
-
-    if (!it->second) {
-        return false;
-    }
-
-    // assume this is a valid rgroup
-    const unsigned int rgroup_num = std::stol(attachment_point.substr(1));
-    return it->second->contains(rgroup_num);
+    return false;
 }
 
 void validateAttachmentPointWithDB(
     const RDKit::Atom* monomer, const std::string& attachment_point,
     fmt::memory_buffer& errors,
-    const schrodinger::rdkit_extensions::MonomerDatabase& monomer_db,
-    AttachmentPointCache& cache)
+    const schrodinger::rdkit_extensions::MonomerDatabase& monomer_db)
 {
     std::string atom_label;
     if (!monomer->getPropIfPresent(ATOM_LABEL, atom_label)) {
@@ -224,9 +202,7 @@ void validateAttachmentPointWithDB(
             continue;
         }
 
-        const bool has_attachment_point =
-            monomerSmilesHasAttachmentPoint(*smiles, attachment_point, cache);
-        if (!has_attachment_point) {
+        if (!monomerSmilesHasAttachmentPoint(*smiles, attachment_point)) {
             fmt::format_to(
                 std::back_inserter(errors),
                 "'{}' attachment point does not exist for monomer='{}' "
@@ -239,8 +215,7 @@ void validateAttachmentPointWithDB(
 
 void validateAtomAttachmentPoints(
     const RDKit::Atom* monomer, fmt::memory_buffer& errors,
-    const schrodinger::rdkit_extensions::MonomerDatabase* monomer_db,
-    AttachmentPointCache& cache)
+    const schrodinger::rdkit_extensions::MonomerDatabase* monomer_db)
 {
     auto& mol = monomer->getOwningMol();
     bool smiles_flag = false;
@@ -266,23 +241,18 @@ void validateAtomAttachmentPoints(
                         "monomer id.\n",
                         *attach_pt, get_residue_number(monomer),
                         get_polymer_id(monomer));
-                } else {
-                    const bool has_attachment_point =
-                        monomerSmilesHasAttachmentPoint(atom_label, *attach_pt,
-                                                        cache);
-                    if (!has_attachment_point) {
-                        fmt::format_to(
-                            std::back_inserter(errors),
-                            "'{}' attachment point in residue='{}' within "
-                            "polymer='{}' does not exist in the inline "
-                            "SMILES\n",
-                            *attach_pt, get_residue_number(monomer),
-                            get_polymer_id(monomer));
-                    }
+                } else if (!monomerSmilesHasAttachmentPoint(atom_label,
+                                                            *attach_pt)) {
+                    fmt::format_to(
+                        std::back_inserter(errors),
+                        "'{}' attachment point in residue='{}' within "
+                        "polymer='{}' does not exist in the inline SMILES\n",
+                        *attach_pt, get_residue_number(monomer),
+                        get_polymer_id(monomer));
                 }
             } else if (monomer_db) {
                 validateAttachmentPointWithDB(monomer, *attach_pt, errors,
-                                              *monomer_db, cache);
+                                              *monomer_db);
             }
         }
     }
@@ -944,8 +914,7 @@ void validateAttachmentPoints(const RDKit::Atom& monomer,
                               const MonomerDatabase* monomer_db)
 {
     fmt::memory_buffer errors;
-    AttachmentPointCache cache;
-    validateAtomAttachmentPoints(&monomer, errors, monomer_db, cache);
+    validateAtomAttachmentPoints(&monomer, errors, monomer_db);
 
     if (errors.size() != 0) {
         throw std::runtime_error(std::string{errors.data(), errors.size()});
@@ -956,10 +925,9 @@ void validateAttachmentPoints(const RDKit::ROMol& mol,
                               const MonomerDatabase* monomer_db)
 {
     fmt::memory_buffer errors;
-    AttachmentPointCache cache;
 
     for (auto monomer : mol.atoms()) {
-        validateAtomAttachmentPoints(monomer, errors, monomer_db, cache);
+        validateAtomAttachmentPoints(monomer, errors, monomer_db);
     }
 
     if (errors.size() != 0) {
