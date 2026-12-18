@@ -962,6 +962,86 @@ BOOST_AUTO_TEST_CASE(test_aromatic_nh_releases_h_for_bond_order)
     BOOST_TEST(!nitrogen->hasValenceViolation());
 }
 
+BOOST_DATA_TEST_CASE(test_aromatic_nh_regains_h_after_erase,
+                     boost::unit_test::data::make(smiles_with_aromatic_nh),
+                     smiles, nitrogen_idx)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, smiles);
+    const auto* mol = model.getMol();
+    const auto new_atom_idx = add_carbon_bonded_to(model, nitrogen_idx, false);
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(nitrogen_idx)->getTotalNumHs(), 0);
+
+    model.remove({mol->getAtomWithIdx(new_atom_idx)}, {}, {}, {}, {});
+    const auto* nitrogen = mol->getAtomWithIdx(nitrogen_idx);
+    BOOST_TEST(nitrogen->getIsAromatic());
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+    RDKit::RWMol copy(*mol);
+    BOOST_CHECK_NO_THROW(RDKit::MolOps::sanitizeMol(copy));
+}
+
+/**
+ * A pyrrole N that was imported with a substituent gains an H when the
+ * substituent is erased, even though it never had an H before
+ */
+BOOST_AUTO_TEST_CASE(test_substituted_aromatic_n_gains_h_after_erase)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1ccn(C)c1");
+    const auto* mol = model.getMol();
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(3)->getTotalNumHs(), 0);
+
+    model.remove({mol->getAtomWithIdx(4)}, {}, {}, {}, {});
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+
+    undo_stack.undo();
+    nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getDegree() == 3);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 0);
+}
+
+BOOST_AUTO_TEST_CASE(test_aromatic_nh_regains_h_after_charge_is_removed)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1cc[nH]c1");
+    const auto* mol = model.getMol();
+    model.setAtomCharge(mol->getAtomWithIdx(3), -1);
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(3)->getTotalNumHs(), 0);
+
+    model.setAtomCharge(mol->getAtomWithIdx(3), 0);
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getFormalCharge() == 0);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+    RDKit::RWMol copy(*mol);
+    BOOST_CHECK_NO_THROW(RDKit::MolOps::sanitizeMol(copy));
+}
+
+/**
+ * Giving a pyridine N a positive charge protonates it, since RDKit can't
+ * kekulize an aromatic N+ with only two bonds and no H
+ */
+BOOST_AUTO_TEST_CASE(test_aromatic_n_gains_h_for_positive_charge)
+{
+    QUndoStack undo_stack;
+    TestMolModel model(&undo_stack);
+    add_text_to_mol_model(model, "c1ccncc1");
+    const auto* mol = model.getMol();
+    model.setAtomCharge(mol->getAtomWithIdx(3), 1);
+    const auto* nitrogen = mol->getAtomWithIdx(3);
+    BOOST_TEST(nitrogen->getFormalCharge() == 1);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+    RDKit::RWMol copy(*mol);
+    BOOST_CHECK_NO_THROW(RDKit::MolOps::sanitizeMol(copy));
+}
+
 BOOST_AUTO_TEST_CASE(test_kekulized_nh_regains_h_after_erase)
 {
     QUndoStack undo_stack;

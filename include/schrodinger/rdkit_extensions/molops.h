@@ -7,6 +7,7 @@
 #pragma once
 
 #include <boost/shared_ptr.hpp>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -112,6 +113,38 @@ RDKIT_EXTENSIONS_API void make_redundant_h_counts_implicit(RDKit::ROMol& mol);
  */
 RDKIT_EXTENSIONS_API void
 release_h_count_causing_valence_violation(RDKit::Atom& atom);
+
+/**
+ * RDKit can't infer the H count of an aromatic heteroatom, as in the [nH] of
+ * pyrrole, so an edit that frees up valence on one, such as removing a
+ * substituent or neutralizing a charge, would otherwise leave the atom without
+ * enough Hs to kekulize. To detect this, call this before the edit, then pass
+ * the result to restore_aromatic_heteroatom_h_count after the edit.
+ *
+ * @param atom The atom to check. Its property cache must be up to date.
+ * @return The valence of the atom's non-aromatic bonds, plus its fixed Hs and
+ * radical electrons, minus its formal charge. std::nullopt if the atom isn't
+ * an aromatic heteroatom, or if it or any of its bonds is a query.
+ */
+RDKIT_EXTENSIONS_API std::optional<int>
+get_aromatic_heteroatom_h_balance(const RDKit::Atom& atom);
+
+/**
+ * Add fixed Hs to an aromatic heteroatom until its H balance is back to its
+ * value from before an edit, as in a pyrrole N that loses a substituent. The
+ * atom is left unchanged if its balance didn't decrease, if it's no longer an
+ * aromatic heteroatom, or if the added Hs would cause a valence violation.
+ * This never removes Hs; see release_h_count_causing_valence_violation for
+ * that.
+ *
+ * @param[in,out] atom The atom to update. Its property cache must be up to
+ * date.
+ * @param h_balance_before_edit The value of get_aromatic_heteroatom_h_balance
+ * from before the edit
+ */
+RDKIT_EXTENSIONS_API void
+restore_aromatic_heteroatom_h_count(RDKit::Atom& atom,
+                                    int h_balance_before_edit);
 
 //
 // Helper api to extract a subgraph from an ROMol. Bonds, substance groups and

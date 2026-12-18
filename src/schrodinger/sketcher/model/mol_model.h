@@ -1322,7 +1322,7 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * the non-molecular objects, or both.  If this value includes
      * WhatChanged::MOLECULE, then update_molecule_on_change() will be called
      * automatically after do_func is executed, as will
-     * releaseFixedHsCausingNewValenceViolations().  If this value includes
+     * adjustHCountsAfterEdit().  If this value includes
      * WhatChanged::NON_MOL_OBJS, then updateNonMolecularMetadata() will be
      * called automatically.
      */
@@ -1331,24 +1331,36 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
                                  const WhatChangedType to_be_changed);
 
     /**
-     * @return the tag and atom of every non-query atom that has a fixed
-     * (explicit) H count and no valence violation
+     * The pre-edit state of an atom whose H count RDKit won't update on its
+     * own, so it may need to be adjusted after an edit
      */
-    std::vector<std::pair<AtomTag, const RDKit::Atom*>>
-    getValidAtomsWithFixedHs() const;
+    struct AtomHCountBeforeEdit {
+        AtomTag tag;
+        const RDKit::Atom* atom;
+        // From rdkit_extensions::get_aromatic_heteroatom_h_balance
+        std::optional<int> aromatic_h_balance;
+    };
 
     /**
-     * Remove fixed Hs from atoms that gained a valence violation during an
-     * edit. Atoms that were removed or replaced during the edit are skipped.
-     * See rdkit_extensions::release_h_count_causing_valence_violation for
-     * more information.
+     * @return the state of every non-query atom with no valence violation that
+     * has a fixed (explicit) H count or is an aromatic heteroatom
+     */
+    std::vector<AtomHCountBeforeEdit> getAtomsWithFixedHCounts() const;
+
+    /**
+     * Update the fixed H counts of atoms after an edit:
+     *  - remove fixed Hs from atoms that gained a valence violation. See
+     *    rdkit_extensions::release_h_count_causing_valence_violation.
+     *  - add fixed Hs to aromatic heteroatoms that lost valence, as in a
+     *    pyrrole N that loses a substituent. See
+     *    rdkit_extensions::restore_aromatic_heteroatom_h_count.
+     * Atoms that were removed or replaced during the edit are skipped.
      *
-     * @param atoms_before_edit The return value of getValidAtomsWithFixedHs
+     * @param atoms_before_edit The return value of getAtomsWithFixedHCounts
      * from before the edit
      */
-    void releaseFixedHsCausingNewValenceViolations(
-        const std::vector<std::pair<AtomTag, const RDKit::Atom*>>&
-            atoms_before_edit);
+    void adjustHCountsAfterEdit(
+        const std::vector<AtomHCountBeforeEdit>& atoms_before_edit);
 
     /**
      * @return a copy of the MolModel state

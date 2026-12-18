@@ -530,9 +530,9 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
     Q_ASSERT(!m_allow_edits);
     auto undo_snapshot = takeSnapshot();
     const bool molecule_changed = to_be_changed & WhatChanged::MOLECULE;
-    std::vector<std::pair<AtomTag, const RDKit::Atom*>> atoms_with_fixed_hs;
+    std::vector<AtomHCountBeforeEdit> atoms_with_fixed_h_counts;
     if (molecule_changed) {
-        atoms_with_fixed_hs = getValidAtomsWithFixedHs();
+        atoms_with_fixed_h_counts = getAtomsWithFixedHCounts();
     }
     m_allow_edits = true;
     do_func();
@@ -544,7 +544,7 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
         // taken. (update_molecule_on_change is also called when coordinates
         // change, including during undo, where a chemistry change wouldn't be
         // undoable.)
-        releaseFixedHsCausingNewValenceViolations(atoms_with_fixed_hs);
+        adjustHCountsAfterEdit(atoms_with_fixed_h_counts);
         update_molecule_on_change(m_mol);
     }
     // We don't need to call updateNonMolecularMetadata here since
@@ -582,25 +582,29 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
     doCommand(redo, undo, description);
 }
 
-std::vector<std::pair<AtomTag, const RDKit::Atom*>>
-MolModel::getValidAtomsWithFixedHs() const
+std::vector<MolModel::AtomHCountBeforeEdit>
+MolModel::getAtomsWithFixedHCounts() const
 {
-    std::vector<std::pair<AtomTag, const RDKit::Atom*>> atoms;
+    std::vector<AtomHCountBeforeEdit> atoms;
     for (const auto* atom : m_mol.atoms()) {
-        if (atom->getNumExplicitHs() > 0 && !atom->hasQuery() &&
-            !atom->hasValenceViolation()) {
-            atoms.emplace_back(getTagForAtom(atom), atom);
+        if (atom->hasQuery() || atom->hasValenceViolation()) {
+            continue;
+        }
+        auto aromatic_h_balance =
+            rdkit_extensions::get_aromatic_heteroatom_h_balance(*atom);
+        if (atom->getNumExplicitHs() > 0 || aromatic_h_balance.has_value()) {
+            atoms.push_back({getTagForAtom(atom), atom, aromatic_h_balance});
         }
     }
     return atoms;
 }
 
-void MolModel::releaseFixedHsCausingNewValenceViolations(
-    const std::vector<std::pair<AtomTag, const RDKit::Atom*>>&
-        atoms_before_edit)
+void MolModel::adjustHCountsAfterEdit(
+    const std::vector<AtomHCountBeforeEdit>& atoms_before_edit)
 {
     Q_ASSERT(m_allow_edits);
-    for (auto [atom_tag, atom_before_edit] : atoms_before_edit) {
+    for (const auto& [atom_tag, atom_before_edit, aromatic_h_balance] :
+         atoms_before_edit) {
         if (!m_mol.hasAtomBookmark(atom_tag)) {
             continue; // the atom was removed
         }
@@ -614,6 +618,9 @@ void MolModel::releaseFixedHsCausingNewValenceViolations(
         atom->updatePropertyCache(/* strict = */ false);
         if (atom->hasValenceViolation()) {
             rdkit_extensions::release_h_count_causing_valence_violation(*atom);
+        } else if (aromatic_h_balance.has_value()) {
+            rdkit_extensions::restore_aromatic_heteroatom_h_count(
+                *atom, *aromatic_h_balance);
         }
     }
 }
