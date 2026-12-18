@@ -96,7 +96,7 @@ struct HighlightingInfo {
                      const QColor& color) :
         atom_tags(atom_tags),
         bond_tags(bond_tags),
-        color(color){};
+        color(color) {};
     std::unordered_set<AtomTag> atom_tags;
     std::unordered_set<BondTag> bond_tags;
     QColor color;
@@ -223,10 +223,15 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      */
     bool hasMolecularObjects() const;
 
-    /// Whether the workspace contains a reaction arrow or any plus signs.
+    /*
+     * Whether the workspace contains a reaction arrow or any plus signs.
+     */
     bool hasReactionObjects() const;
 
-    /// Undoably convert between atomistic and monomeric forms.
+    /*
+     * Undoably convert between atomistic and monomeric forms. Note that this
+     * method will clear the selection if one is present.
+     */
     void convertBetweenAtomisticAndMonomeric();
 
     /**
