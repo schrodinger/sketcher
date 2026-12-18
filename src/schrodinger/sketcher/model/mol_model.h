@@ -27,6 +27,8 @@
 #include "schrodinger/sketcher/model/tags.h"
 #include "schrodinger/sketcher/rdkit/atom_properties.h"
 #include "schrodinger/sketcher/rdkit/fragment.h"
+#include "schrodinger/sketcher/rdkit/monomer_database_update.h"
+#include "schrodinger/sketcher/rdkit/monomeric.h"
 
 class QObject;
 class QPointF;
@@ -107,6 +109,7 @@ struct HighlightingInfo {
  */
 struct MolModelSnapshot {
     RDKit::RWMol m_mol;
+    std::shared_ptr<const MonomerSmilesMap> m_monomer_definitions;
     std::vector<NonMolecularObject> m_pluses;
     std::optional<NonMolecularObject> m_arrow;
     std::unordered_set<AtomTag> m_selected_atom_tags;
@@ -117,6 +120,7 @@ struct MolModelSnapshot {
 
     MolModelSnapshot(
         const RDKit::RWMol& mol, const std::vector<NonMolecularObject>& pluses,
+        std::shared_ptr<const MonomerSmilesMap> monomer_definitions,
         const std::optional<NonMolecularObject>& arrow,
         const std::unordered_set<AtomTag>& selected_atom_tags,
         const std::unordered_set<BondTag>& selected_bond_tags,
@@ -941,6 +945,23 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
                         const bool is_smiles = false);
 
     /**
+     * Mutate each of the specified monomers to a new HELM symbol or inline
+     * SMILES. All changes are made in a single undo command, and no command is
+     * created if replacements is empty.
+     *
+     * @param replacements The monomers to mutate and their new identities
+     * @param description A description for the undo command
+     */
+    void mutateMonomers(const std::vector<MonomerReplacement>& replacements,
+                        const QString& description = "Mutate monomers");
+
+    /**
+     * Reconcile the current molecule without changing the undo stack. Older
+     * snapshots keep their original definitions until restored.
+     */
+    void onMonomerDatabaseChanged();
+
+    /**
      * Mutate all selected bonds
      * @param bond_tool The type of bond to mutate to
      */
@@ -1028,6 +1049,12 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
     void modelChanged(const WhatChangedType what_changed);
 
     /**
+     * The database changed without changing any monomer identities. Natural
+     * analogs may still have changed, affecting the colors on the canvas.
+     */
+    void monomerDefinitionsChanged();
+
+    /**
      * Signal emitted when the coordinates of the molecule or the non-molecular
      * objects are changed
      */
@@ -1055,6 +1082,10 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
 
   protected:
     RDKit::RWMol m_mol = RDKit::RWMol();
+    // Shared by all snapshots from this database revision. Entries are only
+    // added, since a deleted monomer can still appear in the undo history.
+    std::shared_ptr<MonomerSmilesMap> m_monomer_definitions =
+        std::make_shared<MonomerSmilesMap>();
     std::vector<NonMolecularObject> m_pluses;
     std::optional<NonMolecularObject> m_arrow;
     std::unordered_map<NonMolecularTag, NonMolecularObject*>
@@ -1333,6 +1364,11 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * @return a copy of the MolModel state
      */
     MolModelSnapshot takeSnapshot() const;
+
+    /**
+     * Update the molecule in place. Return whether any identities changed.
+     */
+    bool reconcileMonomers(const MonomerSmilesMap& definitions);
 
     /**
      * Update the current MolModel state to match the provided snapshot

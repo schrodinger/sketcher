@@ -54,10 +54,27 @@ using managed_stmt_t =
 
 namespace
 {
+using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::MonomerInfo;
 
 // The maximum number of getMonomerInfo results to cache
 constexpr std::size_t MONOMER_INFO_CACHE_SIZE = 100;
+
+constexpr std::pair<std::string_view, ChainType> unknown_residues[] = {
+    {"X", ChainType::PEPTIDE}, {"N", ChainType::RNA}};
+
+std::optional<std::string> reserved_symbol_error(std::string_view symbol,
+                                                 std::string_view polymer_type)
+{
+    for (const auto& [reserved, chain_type] : unknown_residues) {
+        if (symbol == reserved && polymer_type == toString(chain_type)) {
+            return fmt::format(
+                "{} symbol '{}' is reserved for an unknown residue",
+                polymer_type, symbol);
+        }
+    }
+    return std::nullopt;
+}
 
 constexpr std::string_view monomer_defs_table{"monomer_definitions"};
 constexpr std::string_view analog_column{"NATURAL_ANALOG"};
@@ -492,6 +509,11 @@ insert_monomers_from_json(sqlite3* db, std::string_view json,
             continue;
         }
 
+        if (auto error = reserved_symbol_error(*m.symbol, *m.polymer_type)) {
+            failed.push_back(create_log_message(m, i, *error));
+            continue;
+        }
+
         // SMILES and NAME must be unique, so we require them to be specified.
         // We also require PolymerType and Symbol combinations to be unique,
         // but we don't require them to be non-empty. This restriction will be
@@ -784,6 +806,12 @@ namespace schrodinger
 {
 namespace rdkit_extensions
 {
+bool is_unknown_monomer(std::string_view symbol, ChainType chain_type)
+{
+    return std::ranges::find(unknown_residues, std::pair{symbol, chain_type}) !=
+           std::end(unknown_residues);
+}
+
 struct MonomerDatabase::monomer_smiles_candidate_t {
     MonomerID id;
     monomer_smiles_signature_t signature;
@@ -1005,6 +1033,25 @@ std::vector<std::string> MonomerDatabase::check_db(sqlite3* db) const
         return missing_fields;
     }
 
+    // Apply the same whitespace trimming as read_monomer_info_row before
+    // checking the symbol. Only read the two columns in the symbol index.
+    constexpr auto sql = "SELECT SYMBOL, POLYMER_TYPE FROM monomer_definitions";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        throw std::runtime_error(sqlite3_errmsg(db));
+    }
+    managed_stmt_t statement(stmt, &sqlite3_finalize);
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (auto error = reserved_symbol_error(
+                convert(_sqlite3_column_cstring(stmt, 0)),
+                convert(_sqlite3_column_cstring(stmt, 1)))) {
+            throw std::runtime_error(*error);
+        }
+    }
+    if (rc != SQLITE_DONE) {
+        throw std::runtime_error(sqlite3_errmsg(db));
+    }
     return {};
 }
 
@@ -1044,6 +1091,10 @@ void MonomerDatabase::dumpToFile(sqlite3* db,
 
 void MonomerDatabase::resetMonomerDefinitions()
 {
+    if (m_custom_monomers_db == nullptr) {
+        // there are no custom definitions to reset, so nothing changes
+        return;
+    }
     swap_custom_monomers_db(nullptr);
     onDatabaseChanged();
 }
@@ -1063,9 +1114,34 @@ std::optional<MonomerID>
 MonomerDatabase::findMonomerBySmiles(const std::string& smiles,
                                      ChainType polymer_type) const
 {
+    std::optional<MonomerID> first;
+    visitMonomersBySmiles(smiles, polymer_type, [&](const MonomerID& id) {
+        first = id;
+        return false;
+    });
+    return first;
+}
+
+std::vector<MonomerID>
+MonomerDatabase::findAllMonomersBySmiles(const std::string& smiles,
+                                         ChainType polymer_type) const
+{
+    std::vector<MonomerID> matches;
+    visitMonomersBySmiles(smiles, polymer_type, [&](const MonomerID& id) {
+        matches.push_back(id);
+        return true;
+    });
+    return matches;
+}
+
+template <typename Visitor>
+void MonomerDatabase::visitMonomersBySmiles(const std::string& smiles,
+                                            ChainType polymer_type,
+                                            Visitor visit) const
+{
     const auto query = get_monomer_smiles_signature(smiles);
     if (!query) {
-        return std::nullopt;
+        return;
     }
 
     auto cache_it = m_monomer_smiles_signature_cache.find(polymer_type);
@@ -1120,11 +1196,10 @@ MonomerDatabase::findMonomerBySmiles(const std::string& smiles,
                 break;
             }
         }
-        if (leaving_groups_match) {
-            return candidate.id;
+        if (leaving_groups_match && !visit(candidate.id)) {
+            return;
         }
     }
-    return std::nullopt;
 }
 
 opt_string_t MonomerDatabase::getNaturalAnalog(const std::string& monomer_id,

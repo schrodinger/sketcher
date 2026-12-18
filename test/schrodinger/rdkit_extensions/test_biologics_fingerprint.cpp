@@ -10,6 +10,7 @@
 #include <rdkit/GraphMol/Atom.h>
 
 #include "schrodinger/rdkit_extensions/biologics_fingerprint.h"
+#include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/helm/to_rdkit.h"
 
 using namespace schrodinger::rdkit_extensions::fingerprint;
@@ -24,6 +25,11 @@ auto generate_fp(const std::string& helm_string,
 {
     auto mol = helm::helm_to_rdkit(helm_string);
     return generate_biologics_fingerprint(*mol, config);
+}
+
+bool is_subset(const ExplicitBitVect& query, const ExplicitBitVect& target)
+{
+    return (query & target) == query;
 }
 
 } // anonymous namespace
@@ -140,6 +146,207 @@ BOOST_AUTO_TEST_CASE(different_sizes)
     config.fp_size = 4096;
     auto fp4096 = generate_fp("PEPTIDE1{A.C.G}$$$$V2.0", config);
     BOOST_CHECK_EQUAL(fp4096->getNumBits(), 4096);
+}
+
+BOOST_AUTO_TEST_CASE(repeated_wildcard_features_stop_at_max_k)
+{
+    BiologicsFingerprintConfig config;
+    config.max_k = 4;
+    config.length_limit = 0; // Isolate the effect of the k-mer cutoff.
+    const auto hexamer_helm = "PEPTIDE1{X.X.X.X.X.X}$$$$V2.0";
+    const auto monomer = generate_fp("PEPTIDE1{X}$$$$V2.0", config);
+    const auto tetramer = generate_fp("PEPTIDE1{X.X.X.X}$$$$V2.0", config);
+    const auto hexamer = generate_fp(hexamer_helm, config);
+    BOOST_CHECK(is_subset(*monomer, *tetramer));
+    BOOST_CHECK_GT(tetramer->getNumOnBits(), monomer->getNumOnBits());
+    BOOST_CHECK(*tetramer == *hexamer);
+
+    config.max_k = 6;
+    BOOST_CHECK_GT(generate_fp(hexamer_helm, config)->getNumOnBits(),
+                   hexamer->getNumOnBits());
+}
+
+BOOST_AUTO_TEST_CASE(wildcard_labels_follow_polymer_types)
+{
+    const auto target = "PEPTIDE1{E.I.Q.L.V.D}$$$$V2.0";
+    BOOST_CHECK_THROW(generate_fp("PEPTIDE1{E.*.Q.L.V.D}$$$$V2.0"),
+                      std::invalid_argument);
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        "PEPTIDE1{E.X.Q.L.V.D}$$$$V2.0", target));
+    BOOST_CHECK(!is_substructure_fingerprint_match(
+        "PEPTIDE1{E.N.Q.L.V.D}$$$$V2.0", target));
+    BOOST_CHECK(!is_substructure_fingerprint_match(
+        "PEPTIDE1{E.I.Q.L.V.D}$$$$V2.0", "PEPTIDE1{E.X.Q.L.V.D}$$$$V2.0"));
+    BOOST_CHECK(is_substructure_fingerprint_match("RNA1{N}$$$$V2.0",
+                                                  "RNA1{U}$$$$V2.0"));
+    BOOST_CHECK(is_substructure_fingerprint_match("CHEM1{X}$$$$V2.0",
+                                                  "CHEM1{C}$$$$V2.0"));
+    BOOST_CHECK(!is_substructure_fingerprint_match("CHEM1{X}$$$$V2.0",
+                                                   "PEPTIDE1{C}$$$$V2.0"));
+    BOOST_CHECK(!is_substructure_fingerprint_match("PEPTIDE1{X}$$$$V2.0",
+                                                   "RNA1{U}$$$$V2.0"));
+    // A wildcard must not create a direct E-Q bond when its paths are skipped.
+    BOOST_CHECK(!is_substructure_fingerprint_match("PEPTIDE1{E.Q}$$$$V2.0",
+                                                   "PEPTIDE1{E.X.Q}$$$$V2.0"));
+}
+
+BOOST_AUTO_TEST_CASE(wildcard_bonds_keep_the_concrete_endpoint)
+{
+    const BiologicsFingerprintConfig config{8192, 3, 2};
+    const auto query = "PEPTIDE1{E.X.Q}$$$$V2.0";
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        query, "PEPTIDE1{E.I.Q}$$$$V2.0", config));
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        query, "PEPTIDE1{Q.E.I}$PEPTIDE1,PEPTIDE1,1:R1-3:R2$$$V2.0", config));
+    BOOST_CHECK(!is_substructure_fingerprint_match(
+        query, "PEPTIDE1{F.I.Q.E}$$$$V2.0", config));
+    BOOST_CHECK(!is_substructure_fingerprint_match(
+        query, "PEPTIDE1{Q.E.I.F}$$$$V2.0", config));
+}
+
+BOOST_AUTO_TEST_CASE(wildcard_kmer_keeps_the_gap_between_concrete_labels)
+{
+    BiologicsFingerprintConfig config;
+    config.max_k = 3;
+    config.length_limit = 0;
+    const auto query = "PEPTIDE1{A.X.C}$$$$V2.0";
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        query, "PEPTIDE1{A.I.C}$$$$V2.0", config));
+    for (const auto* target :
+         {"PEPTIDE1{A.C}$$$$V2.0", "PEPTIDE1{K.A.C.L}$$$$V2.0",
+          "PEPTIDE1{A.W.Y.C}$$$$V2.0"}) {
+        BOOST_TEST_CONTEXT("Target: " << target)
+        {
+            BOOST_CHECK(
+                !is_substructure_fingerprint_match(query, target, config));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(chem_wildcard_accepts_either_connection_order)
+{
+    const auto query = "CHEM1{X}|CHEM2{C}$CHEM1,CHEM2,1:R1-1:R1$$$V2.0";
+    const auto target = "CHEM1{A}|CHEM2{C}$CHEM1,CHEM2,1:R1-1:R1$$$V2.0";
+    const auto reversed = "CHEM1{A}|CHEM2{C}$CHEM2,CHEM1,1:R1-1:R1$$$V2.0";
+    BiologicsFingerprintConfig config;
+    config.max_k = 2;
+    BOOST_CHECK(is_substructure_fingerprint_match(query, target, config));
+    BOOST_CHECK(is_substructure_fingerprint_match(query, reversed, config));
+    BOOST_CHECK(*generate_fp(target, config) == *generate_fp(reversed, config));
+}
+
+BOOST_AUTO_TEST_CASE(peptide_wildcard_path_accepts_either_connection_order)
+{
+    const auto query =
+        "PEPTIDE1{A.X.C}|PEPTIDE2{C}$PEPTIDE1,PEPTIDE2,3:R3-1:R3$$$V2.0";
+    const auto target =
+        "PEPTIDE1{A.I.C}|PEPTIDE2{C}$PEPTIDE1,PEPTIDE2,3:R3-1:R3$$$V2.0";
+    const auto reversed =
+        "PEPTIDE1{A.I.C}|PEPTIDE2{C}$PEPTIDE2,PEPTIDE1,1:R3-3:R3$$$V2.0";
+    BOOST_CHECK(is_substructure_fingerprint_match(query, target));
+    BOOST_CHECK(is_substructure_fingerprint_match(query, reversed));
+    BOOST_CHECK(*generate_fp(target) == *generate_fp(reversed));
+}
+
+BOOST_AUTO_TEST_CASE(monomer_lists_screen_all_assignments)
+{
+    // A comma lists alternatives and '+' combines mixture constituents.
+    // Numeric suffixes give ratios. ':?' marks an unknown ratio.
+    const auto query = "PEPTIDE1{E.(I:1,L:?).(Q+[dA]:2).V.D}$$$$V2.0";
+    for (const auto* target :
+         {"PEPTIDE1{E.I.Q.V.D}$$$$V2.0", "PEPTIDE1{E.L.Q.V.D}$$$$V2.0",
+          "PEPTIDE1{E.I.[dA].V.D}$$$$V2.0", "PEPTIDE1{E.L.[dA].V.D}$$$$V2.0"}) {
+        BOOST_CHECK(is_substructure_fingerprint_match(query, target));
+    }
+    BOOST_CHECK(!is_substructure_fingerprint_match(
+        query, "PEPTIDE1{E.L.Q.W.D}$$$$V2.0"));
+    BOOST_CHECK(*generate_fp(query) ==
+                *generate_fp("PEPTIDE1{E.(L,I).([dA]+Q).V.D}$$$$V2.0"));
+    BOOST_CHECK(*generate_fp(query) ==
+                *generate_fp("PEPTIDE1{E.(I:1+L:?).(Q,[dA]:2).V.D}$$$$V2.0"));
+    BOOST_CHECK(*generate_fp("PEPTIDE1{E.(I,X).Q}$$$$V2.0") ==
+                *generate_fp("PEPTIDE1{E.X.Q}$$$$V2.0"));
+    BOOST_CHECK_THROW(generate_fp("PEPTIDE1{E.(X,*).Q}$$$$V2.0"),
+                      std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(monomer_list_hash_keeps_common_bits)
+{
+    const BiologicsFingerprintConfig config{32, 3, 4, 0};
+    const auto a = generate_fp("CHEM1{A}$$$$V2.0", config);
+    const auto b = generate_fp("CHEM1{B}$$$$V2.0", config);
+    const auto mixture = generate_fp("CHEM1{(A:1+B:2)}$$$$V2.0", config);
+    BOOST_CHECK(*mixture == (*a & *b));
+
+    const auto cycle =
+        "PEPTIDE1{A.(C:1+C:2).D}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0";
+    const auto concrete = "PEPTIDE1{A.C.D}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0";
+    BOOST_CHECK(*generate_fp(cycle) == *generate_fp(concrete));
+}
+
+BOOST_AUTO_TEST_CASE(fingerprint_rejects_question_mark_monomers)
+{
+    BOOST_CHECK_THROW(generate_fp("PEPTIDE1{A.?.C}$$$$V2.0"),
+                      std::invalid_argument);
+    BOOST_CHECK_THROW(generate_fp("PEPTIDE1{A.(X,?).C}$$$$V2.0"),
+                      std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(inline_monomers_use_canonical_smiles)
+{
+    const auto mol = helm::helm_to_rdkit(
+        "CHEM1{[[*:1]CC]}|CHEM2{[[*:1]OC]}$CHEM1,CHEM2,1:R1-1:R1$$$V2.0");
+    const auto equivalent = generate_fp(
+        "CHEM1{[CC[*:1]]}|CHEM2{[CO[*:1]]}$CHEM1,CHEM2,1:R1-1:R1$$$V2.0");
+    BOOST_CHECK(*generate_biologics_fingerprint(*mol) == *equivalent);
+
+    for (const auto* atom : mol->atoms()) {
+        atom->clearProp(CANONICAL_SMILES);
+    }
+    BOOST_CHECK(*generate_biologics_fingerprint(*mol) == *equivalent);
+}
+
+BOOST_AUTO_TEST_CASE(second_linkages_add_distinct_bond_features)
+{
+    const auto linear = "PEPTIDE1{C.C}$$$$V2.0";
+    const auto cyclic = "PEPTIDE1{C.C}$PEPTIDE1,PEPTIDE1,2:R2-1:R1$$$V2.0";
+    const auto disulfide = "PEPTIDE1{C.C}$PEPTIDE1,PEPTIDE1,1:R3-2:R3$$$V2.0";
+    BOOST_CHECK(is_substructure_fingerprint_match(linear, cyclic));
+    BOOST_CHECK(is_substructure_fingerprint_match(linear, disulfide));
+    BOOST_CHECK(!is_substructure_fingerprint_match(cyclic, linear));
+    BOOST_CHECK(!is_substructure_fingerprint_match(disulfide, linear));
+    BOOST_CHECK(!is_substructure_fingerprint_match(cyclic, disulfide));
+}
+
+BOOST_AUTO_TEST_CASE(invalid_fingerprint_size_or_hash_count)
+{
+    const auto helm = "PEPTIDE1{A}$$$$V2.0";
+    BiologicsFingerprintConfig zero_size;
+    zero_size.fp_size = 0;
+    BOOST_CHECK_THROW(generate_fp(helm, zero_size), std::invalid_argument);
+
+    BiologicsFingerprintConfig zero_hashes;
+    zero_hashes.num_hashes = 0;
+    BOOST_CHECK_THROW(generate_fp(helm, zero_hashes), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(shared_bloom_keeps_disulfide_placement_context)
+{
+    const auto target =
+        "PEPTIDE1{G.I.V.E.C.C.A}|PEPTIDE2{F.V.N.C.H.L.C.G}$"
+        "PEPTIDE1,PEPTIDE2,5:R3-4:R3|PEPTIDE1,PEPTIDE2,6:R3-7:R3$$$V2.0";
+    const auto wrong = "PEPTIDE1{G.I.V.E.C.C.A}|PEPTIDE2{F.V.N.C.H.L.C.G}$"
+                       "PEPTIDE1,PEPTIDE2,5:R3-7:R3$$$V2.0";
+    const BiologicsFingerprintConfig config{};
+    BOOST_CHECK(!is_substructure_fingerprint_match(wrong, target, config));
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        "PEPTIDE1{E.C.C}|PEPTIDE2{C.H.L.C}$PEPTIDE1,PEPTIDE2,2:R3-1:R3|"
+        "PEPTIDE1,PEPTIDE2,3:R3-4:R3$$$V2.0",
+        target, config));
+    BOOST_CHECK(is_substructure_fingerprint_match(
+        "PEPTIDE1{A.C.G.T}$$$$V2.0",
+        "PEPTIDE1{A.C}|PEPTIDE2{G.T}$PEPTIDE1,PEPTIDE2,2:R2-1:R1$$$V2.0",
+        config));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

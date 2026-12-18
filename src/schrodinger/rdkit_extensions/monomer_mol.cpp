@@ -4,13 +4,11 @@
 #include <rdkit/GraphMol/ROMol.h>
 #include <rdkit/GraphMol/RWMol.h>
 #include <rdkit/GraphMol/SmilesParse/SmilesParse.h>
-#include <rdkit/GraphMol/SmilesParse/SmilesWrite.h>
 #include <rdkit/GraphMol/SubstanceGroup.h>
 #include <rdkit/GraphMol/MonomerInfo.h>
 
 #include <algorithm>
 #include <cctype>
-#include <iostream>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,6 +20,7 @@
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/helm/helm_parser.h" // for is_smiles_monomer
 #include "schrodinger/rdkit_extensions/monomer_database.h"
+#include "schrodinger/rdkit_extensions/monomer_utils.h"
 
 namespace schrodinger::rdkit_extensions
 {
@@ -174,32 +173,6 @@ bool monomerSmilesHasAttachmentPoint(const std::string& monomer_smiles,
     // assume this is a valid rgroup
     const unsigned int rgroup_num = std::stol(attachment_point.substr(1));
     return it->second->contains(rgroup_num);
-}
-
-std::string canonicalize_smiles(const std::string& smiles)
-{
-    using namespace RDKit::v2::SmilesParse;
-    static const SmilesParserParams smi_opts{
-        .sanitize = false, .removeHs = false, .replacements = {}};
-
-    try {
-        [[maybe_unused]] CaptureRDErrorLog rdkit_log;
-        auto mol = MolFromSmiles(smiles, smi_opts);
-        if (mol) {
-            return RDKit::MolToSmiles(*mol);
-        }
-        std::cerr << fmt::format(
-            "Warning: Unable to canonicalize SMILES '{}'. Using original "
-            "SMILES.\n",
-            smiles);
-    } catch (...) {
-        // If canonicalization fails by exception, keep original string
-        std::cerr << fmt::format(
-            "Warning: Exception while canonicalizing SMILES '{}'. Using "
-            "original SMILES.\n",
-            smiles);
-    }
-    return smiles;
 }
 
 void validateAttachmentPointWithDB(

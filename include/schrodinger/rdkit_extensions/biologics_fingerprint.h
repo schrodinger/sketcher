@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace RDKit
@@ -64,8 +65,10 @@ struct BiologicsFingerprintConfig {
  * @brief Generates a fingerprint for a biologics molecule.
  *
  * Creates a bit-vector fingerprint based on:
- * - Monomer composition (individual residues)
+ * - Monomer composition, with canonical SMILES for inline monomers
  * - Directed k-mer paths and cycles
+ * - Pairs of linkages sharing the same two endpoints
+ * - Monomer, bond, and simple directed path keys with wildcard monomer IDs
  * - Total monomer count and largest backbone component size for each of
  *   PEPTIDE, RNA, CHEM, and all remaining polymer types combined
  *
@@ -78,14 +81,21 @@ struct BiologicsFingerprintConfig {
  * The default 8192-bit vector has 6144 Bloom bits and 2048 length bits.
  * The length region uses at most one quarter of the vector. Set length_limit
  * to zero for the full-width Bloom layout.
- * Query and target fingerprints must be generated with the same configuration.
- * Regenerate stored fingerprints when enabling or changing the length region.
+ * Generate query and target fingerprints with the same configuration and
+ * regenerate stored fingerprints when the fingerprint features change.
+ *
+ * Peptide and CHEM use 'X' as the wildcard monomer ID, and RNA uses 'N'.
+ * Bond keys include wildcard substitutions for either or both endpoints.
+ * Monomer lists and mixtures contribute the shared bits of their alternative
+ * monomer and bond keys. Longer exact paths and exact cycles require a single
+ * concrete label at each position. Ratios do not affect the screen.
  *
  * @param mol Biologics molecule with monomer annotations
  * @param config Biologics fingerprint configuration
  * @return Explicit bit vector fingerprint
- * @throws std::invalid_argument if molecule is not monomeric or fp_size is
- * zero or exceeds UINT_MAX
+ * @throws std::invalid_argument if the molecule is not monomeric or has
+ * unsupported features (including HELM '*' and '?' monomers), fp_size is zero
+ * or exceeds UINT_MAX, or num_hashes is zero
  */
 [[nodiscard]] RDKIT_EXTENSIONS_API std::unique_ptr<ExplicitBitVect>
 generate_biologics_fingerprint(const RDKit::ROMol& mol,
