@@ -361,6 +361,13 @@ using SymbolsByNaturalAnalog =
     std::map<PolymerTypeAndNaturalAnalog, std::set<std::string>>;
 
 /**
+ * Whether the database offers any analogs beyond the direct palette choices.
+ */
+SKETCHER_API bool has_extra_analogs(const SymbolsByNaturalAnalog& grouped,
+                                    const PolymerTypeAndNaturalAnalog& key,
+                                    const std::vector<std::string>& direct);
+
+/**
  * Group the symbols of the given monomers by natural analog in a single pass,
  * so that many natural analog filters can be checked against a long list of
  * monomers without scanning the list once per filter.

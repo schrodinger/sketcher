@@ -500,6 +500,17 @@ make_natural_analog_filter(MonomerDbPolymerType polymer_type,
     return filter;
 }
 
+bool has_extra_analogs(const SymbolsByNaturalAnalog& grouped,
+                       const PolymerTypeAndNaturalAnalog& key,
+                       const std::vector<std::string>& direct)
+{
+    const auto it = grouped.find(key);
+    return it != grouped.end() &&
+           std::ranges::any_of(it->second, [&](const auto& symbol) {
+               return std::ranges::find(direct, symbol) == direct.end();
+           });
+}
+
 SymbolsByNaturalAnalog
 get_symbols_by_natural_analog(const std::vector<MonomerInfo>& monomers)
 {
