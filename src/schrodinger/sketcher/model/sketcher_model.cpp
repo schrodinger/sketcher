@@ -15,6 +15,7 @@
 #include "schrodinger/sketcher/model/monomer_database_filter.h"
 #include "schrodinger/sketcher/molviewer/abstract_atom_or_monomer_item.h"
 #include "schrodinger/sketcher/molviewer/amino_acid_item.h"
+#include "schrodinger/sketcher/molviewer/chem_monomer_item.h"
 #include "schrodinger/sketcher/molviewer/atom_item.h"
 #include "schrodinger/sketcher/molviewer/bond_item.h"
 #include "schrodinger/sketcher/molviewer/non_molecular_item.h"
@@ -636,6 +637,11 @@ bool SketcherModel::hasBondSelection() const
 bool SketcherModel::hasNonMolecularObjectSelection() const
 {
     return contains_item<NonMolecularItem>(*this);
+}
+
+bool SketcherModel::hasChemSelection() const
+{
+    return contains_item<ChemMonomerItem>(*this);
 }
 
 bool SketcherModel::hasPeptideSelection() const

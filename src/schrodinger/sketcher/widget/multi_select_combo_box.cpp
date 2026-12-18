@@ -196,6 +196,13 @@ void MultiSelectComboBox::setItemChecked(int index, bool checked)
     }
 }
 
+void MultiSelectComboBox::setItemEnabled(int index, bool enabled)
+{
+    if (auto* item = m_model->item(index)) {
+        item->setEnabled(enabled);
+    }
+}
+
 bool MultiSelectComboBox::isItemChecked(int index) const
 {
     auto* item = m_model->item(index);

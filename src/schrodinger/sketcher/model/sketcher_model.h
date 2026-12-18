@@ -684,6 +684,7 @@ class SKETCHER_API SketcherModel : public QObject
     virtual bool hasAtomSelection() const;
     virtual bool hasBondSelection() const;
     virtual bool hasNonMolecularObjectSelection() const;
+    virtual bool hasChemSelection() const;
     virtual bool hasPeptideSelection() const;
     virtual bool hasNABaseSelection() const;
     virtual bool hasNASugarSelection() const;

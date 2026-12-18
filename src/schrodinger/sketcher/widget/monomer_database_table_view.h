@@ -1,8 +1,11 @@
 #pragma once
 
+#include <optional>
+
 #include <QItemSelectionModel>
 #include <QTableView>
 
+#include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/sketcher/definitions.h"
 
 class QKeyEvent;
@@ -39,6 +42,19 @@ class SKETCHER_API MonomerDatabaseTableView : public QTableView
      * @return Whether the table is in mutation mode
      */
     bool isMutationMode() const;
+
+    /**
+     * Suppress the structure tooltip for the monomer shown in the preview.
+     * Pass std::nullopt when the preview is hidden or empty.
+     */
+    void setVisiblePreviewMonomer(
+        std::optional<rdkit_extensions::MonomerID> monomer);
+
+    /**
+     * @return The structure tooltip for the index, or an empty string if
+     * the structure is already visible or unavailable
+     */
+    QString getStructureToolTip(const QModelIndex& index) const;
 
     /**
      * Overridden QAbstractScrollArea method: room for the header and
@@ -86,6 +102,7 @@ class SKETCHER_API MonomerDatabaseTableView : public QTableView
      */
     void updateRow(int row);
 
+    std::optional<rdkit_extensions::MonomerID> m_visible_preview_monomer;
     bool m_mutation_mode = false;
 };
 

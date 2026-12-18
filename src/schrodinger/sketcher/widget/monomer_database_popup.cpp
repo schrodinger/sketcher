@@ -15,17 +15,14 @@
 #include <QSignalBlocker>
 #include <QTimer>
 
-#include <rdkit/GraphMol/RWMol.h>
-
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/sketcher/dialog/custom_title_bar.h"
 #include "schrodinger/sketcher/dialog/file_import_export.h"
-#include "schrodinger/sketcher/image_generation.h"
 #include "schrodinger/sketcher/model/sketcher_model.h"
-#include "schrodinger/sketcher/rdkit/mol_update.h"
 #include "schrodinger/sketcher/sketcher_css_style.h"
 #include "schrodinger/sketcher/ui/ui_monomer_database_popup.h"
 #include "schrodinger/sketcher/widget/monomer_database_filter_popup.h"
+#include "schrodinger/sketcher/widget/monomer_database_preview.h"
 #include "schrodinger/sketcher/widget/monomer_database_table_model.h"
 #include "schrodinger/sketcher/widget/scaled_picture_label.h"
 #include "schrodinger/sketcher/widget/widget_utils.h"
@@ -41,35 +38,6 @@ namespace sketcher
 static const QString SEARCH_ICON_PATH = ":icons/search.svg";
 static const QString LOAD_DATABASE_TEXT = "Load Database...";
 static const QString UPDATE_DATABASE_TEXT = "Update Database...";
-
-/// The size of the structure preview when the popup has room for it. The
-/// structure is rendered at this size and then scaled to fit the preview.
-static const QSize PREVIEW_SIZE(240, 240);
-/// The largest scale to render a structure at, so that small structures aren't
-/// blown up to fill the preview. This limit helps to prevent, e.g., the
-/// C-terminal amine from looking wildly out of proportion relative to the
-/// non-natural analogs.
-static constexpr qreal PREVIEW_MAX_SCALE = 1.25;
-
-/**
- * @return An image of the given SMILES as-is, i.e. with any capping groups and
- * atom-map numbers, or a null picture if it can't be parsed or rendered
- */
-static QPicture get_structure_picture(const std::string& smiles)
-{
-    auto mol = get_prepared_mol_from_smiles(smiles);
-    if (mol == nullptr || mol->getNumAtoms() == 0) {
-        return QPicture();
-    }
-    RenderOptions opts;
-    opts.width_height = PREVIEW_SIZE;
-    opts.scale = PREVIEW_MAX_SCALE;
-    try {
-        return get_qpicture(*mol, opts);
-    } catch (...) {
-        return QPicture();
-    }
-}
 
 /**
  * @return The filter to use when the popup opens on the given page
@@ -141,7 +109,7 @@ MonomerDatabasePopup::MonomerDatabasePopup(const SketcherModel* model,
     connect(table, &MonomerDatabaseTableView::commitRequested, this,
             &MonomerDatabasePopup::chooseRow);
 
-    m_ui->monomer_db_image_lbl->setSizeHint(PREVIEW_SIZE);
+    m_ui->monomer_db_image_lbl->setSizeHint(MONOMER_PREVIEW_SIZE);
     m_preview_timer = new QTimer(this);
     m_preview_timer->setSingleShot(true);
     m_preview_timer->setInterval(0);
@@ -228,7 +196,7 @@ void MonomerDatabasePopup::onFilterChanged(const MonomerDatabaseFilter& filter)
 
 void MonomerDatabasePopup::onFilterButtonClicked()
 {
-    m_filter_popup->showPopup(m_filter);
+    m_filter_popup->showPopup(m_filter, m_allowed);
 }
 
 void MonomerDatabasePopup::updateTableRows()
@@ -354,10 +322,18 @@ void MonomerDatabasePopup::schedulePreviewUpdate()
     m_preview_timer->start();
 }
 
+void MonomerDatabasePopup::syncVisiblePreview()
+{
+    m_ui->monomer_db_table->setVisiblePreviewMonomer(
+        m_ui->monomer_db_image_frame->isHidden() ? std::nullopt
+                                                 : m_preview_monomer);
+}
+
 void MonomerDatabasePopup::clearPreview()
 {
     m_preview_monomer.reset();
     m_ui->monomer_db_image_lbl->clearPicture();
+    syncVisiblePreview();
 }
 
 void MonomerDatabasePopup::updatePreview()
@@ -376,9 +352,9 @@ void MonomerDatabasePopup::updatePreview()
         return;
     }
     m_preview_monomer = std::move(monomer);
-    const auto& smiles = m_table_model->getMonomerInfo(*row).smiles;
     m_ui->monomer_db_image_lbl->setPicture(
-        smiles.has_value() ? get_structure_picture(*smiles) : QPicture());
+        get_monomer_preview(m_table_model->getMonomerInfo(*row)));
+    syncVisiblePreview();
 }
 
 std::optional<rdkit_extensions::MonomerID>
@@ -429,9 +405,35 @@ void MonomerDatabasePopup::showPopupWithFilter(
     openPopup();
 }
 
+MonomerDbPolymerType MonomerDatabasePopup::getAllowedTypes() const
+{
+    using Type = MonomerDbPolymerType;
+    if (!m_model->hasActiveSelection()) {
+        return Type::ALL;
+    }
+    auto allowed = Type::NONE;
+    if (m_model->hasPeptideSelection()) {
+        allowed = allowed | Type::PEPTIDE;
+    }
+    if (m_model->hasChemSelection()) {
+        allowed = allowed | Type::CHEM;
+    }
+    if (m_model->hasNucleicAcidSelection()) {
+        allowed = allowed | Type::NUCLEIC_ACID;
+    }
+    return allowed;
+}
+
 void MonomerDatabasePopup::openPopup()
 {
     m_mutation_mode = m_model->hasActiveSelection();
+    m_allowed = getAllowedTypes();
+    if (m_mutation_mode) {
+        m_drawing_filter = m_filter;
+        const auto types = m_filter.getPolymerTypes() & m_allowed;
+        m_filter.setPolymerTypes(types == MonomerDbPolymerType::NONE ? m_allowed
+                                                                     : types);
+    }
     m_ui->monomer_db_table->setMutationMode(m_mutation_mode);
     // Don't keep highlighting the row that was current when the popup last
     // closed. If the model has a row selected, refiltering makes it current
@@ -460,10 +462,31 @@ void MonomerDatabasePopup::openPopup()
     show_popup_next_to_widget(this, m_anchor);
 }
 
+void MonomerDatabasePopup::setCompact(bool compact)
+{
+    auto* frame = m_ui->monomer_db_image_frame;
+    if (frame->isHidden() == compact) {
+        return;
+    }
+    frame->setHidden(compact);
+    syncVisiblePreview();
+    auto* description = m_ui->monomer_db_description_lbl;
+    auto* grid = m_ui->body_layout;
+    grid->removeWidget(description);
+    grid->addWidget(description, compact ? 1 : 0, compact ? 0 : 1);
+    description->setAlignment(Qt::AlignVCenter |
+                              (compact ? Qt::AlignRight : Qt::AlignLeft));
+}
+
 void MonomerDatabasePopup::updateGeometryToFit(const QRect& anchor_rect,
                                                const QRect& bounds)
 {
     ensurePolished();
+    layout()->activate();
+    if (m_normal_min_width == 0) {
+        m_normal_min_width = minimumSizeHint().width();
+    }
+    setCompact(bounds.width() < m_normal_min_width);
     layout()->activate();
     const auto full_size = sizeHint();
     const auto minimum_size = minimumSizeHint();
@@ -496,6 +519,10 @@ void MonomerDatabasePopup::hideEvent(QHideEvent* event)
     // The filter popup is a separate window, so it doesn't hide with this one
     m_filter_popup->hide();
     m_page_at_close = m_model->getMonomerToolType();
+    if (m_drawing_filter) {
+        m_filter = *m_drawing_filter;
+        m_drawing_filter.reset();
+    }
     for (const auto& connection : m_screen_connections) {
         disconnect(connection);
     }
@@ -553,7 +580,8 @@ void MonomerDatabasePopup::onModelSelectionChanged()
     // The mode is fixed while the popup is open. The scene may re-emit
     // selectionChanged without the selection changing (e.g. while rebuilding
     // items after a mutation), so only close if the mode would change.
-    if (isVisible() && m_model->hasActiveSelection() != m_mutation_mode) {
+    if (isVisible() && (m_model->hasActiveSelection() != m_mutation_mode ||
+                        getAllowedTypes() != m_allowed)) {
         hide();
     }
 }

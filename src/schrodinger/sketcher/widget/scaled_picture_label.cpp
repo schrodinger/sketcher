@@ -1,12 +1,10 @@
 #include "schrodinger/sketcher/widget/scaled_picture_label.h"
 
-#include <algorithm>
-
 #include <QEvent>
-#include <QPainter>
 #include <QPixmap>
-#include <QRectF>
 #include <QResizeEvent>
+
+#include "schrodinger/sketcher/widget/widget_utils.h"
 
 namespace schrodinger
 {
@@ -67,31 +65,8 @@ bool ScaledPictureLabel::event(QEvent* event)
 void ScaledPictureLabel::updatePixmap()
 {
     const auto target_size = contentsRect().size();
-    const QRectF source_rect = m_picture.boundingRect();
-    if (m_picture.isNull() || target_size.isEmpty() || source_rect.isEmpty()) {
-        clear();
-        return;
-    }
-    const qreal device_pixel_ratio = devicePixelRatioF();
-    QPixmap pixmap(target_size * device_pixel_ratio);
-    pixmap.setDevicePixelRatio(device_pixel_ratio);
-    pixmap.fill(Qt::transparent);
-    {
-        QPainter painter(&pixmap);
-        painter.setRenderHints(QPainter::Antialiasing |
-                               QPainter::TextAntialiasing |
-                               QPainter::SmoothPixmapTransform);
-        const qreal scale =
-            std::min(target_size.width() / source_rect.width(),
-                     target_size.height() / source_rect.height());
-        const auto scaled_size = source_rect.size() * scale;
-        // center the picture
-        painter.translate((target_size.width() - scaled_size.width()) / 2.0,
-                          (target_size.height() - scaled_size.height()) / 2.0);
-        painter.scale(scale, scale);
-        painter.drawPicture(-source_rect.topLeft(), m_picture);
-    }
-    setPixmap(pixmap);
+    setPixmap(
+        render_picture_to_pixmap(m_picture, target_size, devicePixelRatioF()));
 }
 
 } // namespace sketcher
