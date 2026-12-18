@@ -62,8 +62,8 @@ BOOST_AUTO_TEST_CASE(test_long_label_branched_peptide_has_no_overlaps)
         }
     } reset_database;
     auto& db = rdkit_extensions::MonomerDatabase::instance();
-    const auto loaded = db.loadMonomersFromJson(
-        read_testfile("../wasm/e2e/fixtures/chembl_monomers_no_id.json"));
+    const auto loaded =
+        db.loadMonomersFromJson(read_testfile("chembl_monomers_no_id.json"));
     BOOST_REQUIRE(loaded.second.empty());
 
     const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(
