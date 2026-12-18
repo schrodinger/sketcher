@@ -1393,6 +1393,15 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
     bool reconcileMonomers(const MonomerSmilesMap& definitions);
 
     /**
+     * Replace the molecule with a saved one, then update its monomers if the
+     * monomer database changed after it was saved.
+     * @param mol The saved molecule
+     * @param definitions The monomer definitions from when mol was saved
+     */
+    void restoreMol(const RDKit::RWMol& mol,
+                    const std::shared_ptr<const MonomerSmilesMap>& definitions);
+
+    /**
      * Update the current MolModel state to match the provided snapshot
      * @param snapshot The snapshot to restore
      * @param what_changed Whether this snapshot updates the RDKit molecule,

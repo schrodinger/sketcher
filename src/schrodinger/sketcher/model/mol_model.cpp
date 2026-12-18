@@ -183,6 +183,8 @@ void strip_notes_and_mol_model_tags(RDKit::ROMol& mol)
 struct AtomisticMonomericConversionCache {
     RDKit::RWMol previous;
     RDKit::RWMol converted;
+    // The monomer definitions from when previous was saved
+    std::shared_ptr<const MonomerSmilesMap> previous_definitions;
 };
 
 MolModelSnapshot::MolModelSnapshot(
@@ -558,7 +560,8 @@ void MolModel::doCommandUsingSnapshots(const std::function<void()> do_func,
             // Compare against the final molecule, including perceived stereo.
             m_atomistic_monomeric_conversion_cache =
                 std::make_shared<AtomisticMonomericConversionCache>(
-                    undo_snapshot.m_mol, m_mol);
+                    undo_snapshot.m_mol, m_mol,
+                    undo_snapshot.m_monomer_definitions);
         } else if (!hasMolecularObjects()) {
             m_atomistic_monomeric_conversion_cache.reset();
         }
@@ -627,6 +630,16 @@ bool MolModel::reconcileMonomers(const MonomerSmilesMap& definitions)
     return !replacements.empty();
 }
 
+void MolModel::restoreMol(
+    const RDKit::RWMol& mol,
+    const std::shared_ptr<const MonomerSmilesMap>& definitions)
+{
+    m_mol = mol;
+    if (definitions != m_monomer_definitions && isMonomeric()) {
+        reconcileMonomers(*definitions);
+    }
+}
+
 void MolModel::onMonomerDatabaseChanged()
 {
     // Even an empty canvas can have undo or redo entries from the old database.
@@ -654,13 +667,9 @@ void MolModel::restoreSnapshot(const MolModelSnapshot& snapshot,
 {
     Q_ASSERT(m_allow_edits);
     if (what_changed & WhatChanged::MOLECULE) {
-        m_mol = snapshot.m_mol;
+        restoreMol(snapshot.m_mol, snapshot.m_monomer_definitions);
         m_atomistic_monomeric_conversion_cache =
             snapshot.m_atomistic_monomeric_conversion_cache;
-        if (snapshot.m_monomer_definitions != m_monomer_definitions &&
-            isMonomeric()) {
-            reconcileMonomers(*snapshot.m_monomer_definitions);
-        }
     }
     if (what_changed & WhatChanged::NON_MOL_OBJS) {
         m_pluses = snapshot.m_pluses;
@@ -1889,7 +1898,8 @@ void MolModel::convertBetweenAtomisticAndMonomeric()
             if (converted) {
                 addMolCommandFunc(*converted);
             } else {
-                m_mol = m_atomistic_monomeric_conversion_cache->previous;
+                const auto& cache = *m_atomistic_monomeric_conversion_cache;
+                restoreMol(cache.previous, cache.previous_definitions);
             }
         },
         to_atomistic ? tr("Convert to Atomistic") : tr("Convert to Monomeric"),
