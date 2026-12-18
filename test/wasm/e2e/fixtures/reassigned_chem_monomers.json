@@ -1,0 +1,20 @@
+[
+    {
+        "symbol": "RenamedCHM2",
+        "polymer_type": "CHEM",
+        "natural_analog": "",
+        "smiles": "CC",
+        "name": "Renamed CHM2 test structure",
+        "monomer_type": "Undefined",
+        "author": "Test"
+    },
+    {
+        "symbol": "CHM2",
+        "polymer_type": "CHEM",
+        "natural_analog": "",
+        "smiles": "CCC",
+        "name": "Former CHM3 test structure",
+        "monomer_type": "Undefined",
+        "author": "Test"
+    }
+]

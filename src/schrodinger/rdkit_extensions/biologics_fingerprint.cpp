@@ -19,11 +19,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
+#include <tuple>
+#include <utility>
 
 #include "schrodinger/rdkit_extensions/helm.h"
 #include "schrodinger/rdkit_extensions/helm/to_rdkit.h"
+#include "schrodinger/rdkit_extensions/monomer_utils.h"
 
 namespace schrodinger::rdkit_extensions::fingerprint
 {
@@ -56,9 +57,10 @@ compute_fingerprint_layout(const BiologicsFingerprintConfig& config)
 }
 
 /**
- * @brief Bloom Filter interface for hashing fingerprint features.
- * * PERFORMANCE NOTES:
- * - Uses Hybrid Hashing (1 heavy hash + k light salts).
+ * @brief Bloom filter interface for hashing fingerprint features.
+ *
+ * Uses two base hashes to derive the bit positions for each feature key
+ * (Kirsch–Mitzenmacher double hashing).
  */
 class BloomFilter
 {
@@ -67,11 +69,22 @@ class BloomFilter
     const FingerprintLayout m_layout;
     uint32_t k_hashes;
 
+    /** @brief Visits the bit positions for one feature in the Bloom region. */
+    void visit_hash_bits(std::string_view item, const auto& visit) const
+    {
+        const size_t h1 = std::hash<std::string_view>{}(item);
+        const size_t h2 = boost::hash_value(item);
+        for (uint32_t i = 0; i < k_hashes; ++i) {
+            visit(static_cast<unsigned int>((h1 + i * h2) %
+                                            m_layout.length_offset));
+        }
+    }
+
   public:
     /**
-     * @brief Constructor
+     * @brief Constructs an empty fingerprint.
      * @param layout Shared Bloom prefix and reserved length region.
-     * @param k Number of hashes (suggested: 7 for 1% FPR).
+     * @param k Number of hash positions per feature key.
      */
     explicit BloomFilter(const FingerprintLayout& layout, uint32_t k) :
         m_bitset(layout.length_offset + layout.length_size),
@@ -91,26 +104,49 @@ class BloomFilter
         }
     }
 
-    /**
-     * @brief High-throughput insertion.
-     * Hashes the object once, then perturbs the seed k times.
-     */
-    void update(std::string_view item)
+    /** @brief Inserts a feature by setting its hash positions. */
+    void update(std::string_view key)
     {
-        size_t h1 = std::hash<std::string_view>{}(item);
-        size_t h2 = boost::hash_value(item); // Or a different seed
-        for (uint32_t i = 0; i < k_hashes; ++i) {
-            // Kirsch-Mitzenmacher Optimization: h(i) = h1 + i * h2
-            m_bitset.setBit((h1 + i * h2) % m_layout.length_offset);
-        }
-    }
-    void update(const fmt::memory_buffer& item)
-    {
-        update(std::string_view(item.data(), item.size()));
+        visit_hash_bits(key, [this](auto bit) { m_bitset.setBit(bit); });
     }
 
     /**
-     * @brief API to retrieve the underlying bitset.
+     * @brief Collects unset bits shared by a feature's alternative keys.
+     * @param key The next alternative key.
+     * @param common An empty vector for the first key, or the surviving bits
+     * from the previous key.
+     * @return Whether any candidate bits remain. Stop on false.
+     */
+    bool intersect_key(std::string_view key,
+                       std::vector<unsigned int>& common) const
+    {
+        std::vector<unsigned int> bits;
+        visit_hash_bits(key, [&](auto bit) {
+            if (!m_bitset.getBit(bit)) {
+                bits.push_back(bit);
+            }
+        });
+        if (common.empty()) {
+            common = std::move(bits);
+        } else {
+            std::ranges::sort(bits);
+            std::erase_if(common, [&](auto bit) {
+                return !std::ranges::binary_search(bits, bit);
+            });
+        }
+        return !common.empty();
+    }
+
+    /** @brief Sets bits shared by a feature's alternatives. */
+    void update(std::span<const unsigned int> common)
+    {
+        for (const auto bit : common) {
+            m_bitset.setBit(bit);
+        }
+    }
+
+    /**
+     * @brief Returns a copy of the fingerprint bitset.
      * Allows for direct serialization or bitwise operations between filters.
      */
     std::unique_ptr<ExplicitBitVect> get_bitset() const noexcept
@@ -125,6 +161,99 @@ std::string get_polymer_type(const RDKit::Atom* atom)
     // Get biologics type ID and strip trailing digits
     std::string polymer_id = get_polymer_id(atom);
     return polymer_id.substr(0, polymer_id.find_first_of("0123456789"));
+}
+
+/** @brief Returns the wildcard monomer ID supported by a polymer type. */
+std::string_view wildcard_monomer(std::string_view type)
+{
+    if (type == "PEPTIDE" || type == "CHEM") {
+        return "X";
+    }
+    return type == "RNA" ? "N" : "";
+}
+
+/** @brief Appends the member IDs from an atom's MONOMER_LIST property. */
+void append_monomer_list_ids(std::string_view list,
+                             std::vector<std::string>& choices)
+{
+    const auto separator_pos = list.find_first_of(",+");
+    if (separator_pos == std::string_view::npos) {
+        throw std::invalid_argument(
+            "HELM monomer lists need multiple members.");
+    }
+    const auto separator = list[separator_pos];
+    while (true) {
+        const auto end = list.find_first_of(",+");
+        const auto member = list.substr(0, end);
+        auto id = member.substr(0, member.find(':'));
+        if (id.size() >= 2 && id.front() == '[' && id.back() == ']') {
+            id.remove_prefix(1);
+            id.remove_suffix(1);
+        }
+        if (id.empty() ||
+            (end != std::string_view::npos && list[end] != separator)) {
+            throw std::invalid_argument("Invalid HELM monomer list member.");
+        }
+        choices.emplace_back(id);
+        if (end == std::string_view::npos) {
+            return;
+        }
+        list.remove_prefix(end + 1);
+    }
+}
+
+/** @brief Reads concrete labels or substitutes the polymer's wildcard ID.
+ *  @return Whether any labels were produced.
+ */
+bool enumerate_monomers(const RDKit::Atom* atom,
+                        std::vector<std::string>& choices,
+                        bool use_wildcard = false)
+{
+    choices.clear();
+    const auto wildcard = wildcard_monomer(get_polymer_type(atom));
+    if (use_wildcard && !wildcard.empty()) {
+        choices.emplace_back(wildcard);
+        return true;
+    }
+
+    std::string label;
+    if (atom->getPropIfPresent(MONOMER_LIST, label)) {
+        append_monomer_list_ids(label, choices);
+    } else {
+        if (!atom->getPropIfPresent(ATOM_LABEL, label)) {
+            throw std::invalid_argument(fmt::format(
+                "Atom {} missing '{}' property", atom->getIdx(), ATOM_LABEL));
+        }
+        bool is_smiles = false;
+        if (atom->getPropIfPresent(SMILES_MONOMER, is_smiles) && is_smiles) {
+            std::string canonical;
+            if (!atom->getPropIfPresent(CANONICAL_SMILES, canonical) ||
+                canonical.empty()) {
+                canonical = canonicalize_smiles(label);
+            }
+            choices.push_back(std::move(canonical));
+            return true;
+        }
+        choices.push_back(std::move(label));
+    }
+
+    bool any_residue = false;
+    for (const auto& choice : choices) {
+        if (choice == "*" || choice == "?") {
+            throw std::invalid_argument(fmt::format(
+                "Biologics fingerprinting doesn't support HELM '{}' monomers.",
+                choice));
+        }
+        any_residue |= !wildcard.empty() && choice == wildcard;
+    }
+    if (any_residue) {
+        choices.clear();
+    } else if (choices.size() > 1) {
+        std::ranges::sort(choices);
+        const auto duplicates = std::ranges::unique(choices);
+        choices.erase(duplicates.begin(), duplicates.end());
+    }
+    return !choices.empty();
 }
 
 /** @brief Returns the first lane of the polymer's total/component pair. */
@@ -148,17 +277,13 @@ std::array<size_t, LENGTH_LANE_COUNT>
 compute_length_bounds(const RDKit::ROMol& mol)
 {
     std::array<size_t, LENGTH_LANE_COUNT> counts{};
-    std::vector<std::string> types(mol.getNumAtoms());
-    for (const auto* atom : mol.atoms()) {
-        auto& type = types[atom->getIdx()];
-        type = get_polymer_type(atom);
-        ++counts[get_length_lane(type)];
-    }
-
     std::vector<bool> visited(mol.getNumAtoms(), false);
     std::vector<unsigned int> pending;
     for (const auto* atom : mol.atoms()) {
         const auto start = atom->getIdx();
+        const auto polymer_type = get_polymer_type(atom);
+        const auto lane = get_length_lane(polymer_type);
+        ++counts[lane];
         if (visited[start]) {
             continue;
         }
@@ -173,46 +298,40 @@ compute_length_bounds(const RDKit::ROMol& mol)
                  mol.atomBonds(mol.getAtomWithIdx(current))) {
                 const auto neighbor = bond->getOtherAtomIdx(current);
                 std::string linkage;
-                if (!visited[neighbor] && types[neighbor] == types[current] &&
+                if (!visited[neighbor] &&
                     bond->getPropIfPresent(LINKAGE, linkage) &&
-                    linkage == BACKBONE_LINKAGE) {
+                    linkage == BACKBONE_LINKAGE &&
+                    get_polymer_type(mol.getAtomWithIdx(neighbor)) ==
+                        polymer_type) {
                     visited[neighbor] = true;
                     pending.push_back(neighbor);
                 }
             }
         }
-        auto& maximum = counts[get_length_lane(types[start]) + 1];
+        auto& maximum = counts[lane + 1];
         maximum = std::max(maximum, component_size);
     }
     return counts;
 }
 
-/**
- * @brief Appends unique atom key to buffer.
- *
- * Format: "monomer:{monomer_id}:{polymer_type}"
- * Does NOT clear the buffer - appends to existing content.
- */
-void append_atom_key(const RDKit::Atom* atom, fmt::memory_buffer& buffer)
+/// An equal-attachment linkage has the same text in either direction.
+bool has_equal_attachment_points(std::string_view linkage)
 {
-    std::string monomer_id;
-    if (!atom->getPropIfPresent(ATOM_LABEL, monomer_id)) {
-        throw std::invalid_argument(fmt::format("Atom {} missing '{}' property",
-                                                atom->getIdx(), ATOM_LABEL));
-    }
-
-    const auto polymer_type = get_polymer_type(atom);
-    fmt::format_to(std::back_inserter(buffer), "monomer:{}:{}", monomer_id,
-                   polymer_type);
+    const auto separator = linkage.find('-');
+    return separator != std::string_view::npos &&
+           linkage.substr(0, separator) == linkage.substr(separator + 1);
 }
 
-/**
- * @brief Appends unique bond key to buffer.
- *
- * Format: "bond:{atom1_key}:{atom2_key}:{bond_type}:{attachment}"
- * Does NOT clear the buffer - appends to existing content.
- */
-void append_bond_key(const RDKit::Bond* bond, fmt::memory_buffer& buffer)
+bool is_symmetric_connection(const RDKit::Bond* bond, std::string_view linkage)
+{
+    return bond->getBondType() == RDKit::Bond::SINGLE &&
+           has_equal_attachment_points(linkage);
+}
+
+/// Appends a bond key in traversal order or canonically for a symmetric bond.
+void append_bond_key(const RDKit::Bond* bond, const RDKit::Atom* from,
+                     std::string_view from_label, std::string_view to_label,
+                     std::string& key, bool canonicalize = false)
 {
     std::string attachment_point;
     if (!bond->getPropIfPresent(LINKAGE, attachment_point)) {
@@ -220,21 +339,77 @@ void append_bond_key(const RDKit::Bond* bond, fmt::memory_buffer& buffer)
                                                 bond->getIdx(), LINKAGE));
     }
 
-    const auto& mol = bond->getOwningMol();
-    const auto* atom1 = mol.getAtomWithIdx(bond->getBeginAtomIdx());
-    const auto* atom2 = mol.getAtomWithIdx(bond->getEndAtomIdx());
-
-    fmt::format_to(std::back_inserter(buffer), "bond:");
-    append_atom_key(atom1, buffer);
-    fmt::format_to(std::back_inserter(buffer), ":");
-    append_atom_key(atom2, buffer);
-    fmt::format_to(std::back_inserter(buffer), ":{}:{}",
+    auto from_type = get_polymer_type(from);
+    auto to_type = get_polymer_type(bond->getOtherAtom(from));
+    if (canonicalize && is_symmetric_connection(bond, attachment_point) &&
+        std::tie(to_label, to_type) < std::tie(from_label, from_type)) {
+        std::swap(from_label, to_label);
+        std::swap(from_type, to_type);
+    }
+    fmt::format_to(std::back_inserter(key),
+                   "bond:monomer:{}:{}:monomer:{}:{}:{}:{}", from_label,
+                   from_type, to_label, to_type,
                    static_cast<int>(bond->getBondType()), attachment_point);
+}
+
+/** @brief Hashes the bond keys for one pair of endpoint label sets. */
+void hash_bond(BloomFilter& filter, const RDKit::Bond* bond,
+               std::span<const std::string> begin_labels,
+               std::span<const std::string> end_labels, std::string_view prefix,
+               bool canonicalize, std::string& key)
+{
+    if (begin_labels.empty() || end_labels.empty()) {
+        return;
+    }
+    const bool single_pair = begin_labels.size() == 1 && end_labels.size() == 1;
+    std::vector<unsigned int> common;
+    for (const auto& begin : begin_labels) {
+        for (const auto& end : end_labels) {
+            key.assign(prefix);
+            append_bond_key(bond, bond->getBeginAtom(), begin, end, key,
+                            canonicalize);
+            if (single_pair) {
+                filter.update(key);
+                return;
+            }
+            if (!filter.intersect_key(key, common)) {
+                return;
+            }
+        }
+    }
+    filter.update(common);
+}
+
+/** @brief Writes a path key with no mask, one masked atom, or all atoms masked.
+ */
+bool make_path_key(const RDKit::Atom* start, const KmerPath& path,
+                   bool use_wildcards, std::vector<std::string>& begin_labels,
+                   std::vector<std::string>& end_labels, std::string& key,
+                   const RDKit::Atom* masked_atom = nullptr)
+{
+    key = "sequence";
+    const auto* atom = start;
+    enumerate_monomers(atom, begin_labels,
+                       use_wildcards || atom == masked_atom);
+    for (const auto* bond : path) {
+        const auto* end = bond->getOtherAtom(atom);
+        enumerate_monomers(end, end_labels,
+                           use_wildcards || end == masked_atom);
+        if (begin_labels.size() != 1 || end_labels.size() != 1) {
+            return false;
+        }
+        key.push_back(':');
+        append_bond_key(bond, atom, begin_labels.front(), end_labels.front(),
+                        key);
+        begin_labels.swap(end_labels);
+        atom = end;
+    }
+    return true;
 }
 
 /// Finds the canonical rotation of a cyclic sequence using Booth's
 /// algorithm.
-int find_canonical_cycle_rotation(const std::vector<std::string>& atom_names)
+int find_canonical_cycle_rotation(std::span<const std::string> atom_names)
 {
     const auto n = static_cast<int>(atom_names.size());
 
@@ -283,49 +458,32 @@ int find_canonical_cycle_rotation(const std::vector<std::string>& atom_names)
     return candidate_start % n;
 }
 
-/**
- * @brief Appends unique cycle key to buffer.
- *
- * Format: "cycle:{size}:{bond1}:{bond2}:..."
- * Does NOT clear the buffer - appends to existing content.
- */
-void append_cycle_key(const RDKit::ROMol& mol, const std::vector<int>& cycle,
-                      fmt::memory_buffer& buffer)
+/** @brief Appends the canonical key for a cycle of concrete monomers. */
+bool append_cycle_key(const RDKit::ROMol& mol, const std::vector<int>& cycle,
+                      std::vector<std::string>& choices, std::string& key)
 {
-    // Extract atom labels from the cycle
-    std::vector<std::string> atom_names;
-    atom_names.reserve(cycle.size());
-    for (auto atom_idx : cycle) {
-        auto atom = mol.getAtomWithIdx(atom_idx);
-        atom_names.push_back(atom->getProp<std::string>(ATOM_LABEL));
+    std::vector<std::string> labels;
+    for (const auto index : cycle) {
+        enumerate_monomers(mol.getAtomWithIdx(index), choices);
+        if (choices.size() != 1) {
+            return false;
+        }
+        labels.push_back(std::move(choices.front()));
     }
-
-    // Build canonical key starting with cycle size
-    fmt::format_to(std::back_inserter(buffer), "cycle:{}", cycle.size());
-
-    // Find canonical starting position (lexicographically minimal rotation)
-    auto start_idx = find_canonical_cycle_rotation(atom_names);
-
-    // Append bond keys in canonical order
+    fmt::format_to(std::back_inserter(key), "cycle:{}", cycle.size());
+    auto start_idx = find_canonical_cycle_rotation(labels);
     for (auto i = 0u; i < cycle.size(); ++i) {
-        fmt::format_to(std::back_inserter(buffer), ":");
-
-        auto idx1 = cycle[(i + start_idx) % cycle.size()];
-        auto idx2 = cycle[(i + start_idx + 1) % cycle.size()];
-        auto bond = mol.getBondBetweenAtoms(idx1, idx2);
-        append_bond_key(bond, buffer);
+        key.push_back(':');
+        const auto first = (i + start_idx) % cycle.size();
+        const auto second = (first + 1) % cycle.size();
+        const auto* bond = mol.getBondBetweenAtoms(cycle[first], cycle[second]);
+        const bool forward =
+            bond->getBeginAtomIdx() == static_cast<unsigned int>(cycle[first]);
+        append_bond_key(bond, bond->getBeginAtom(),
+                        labels[forward ? first : second],
+                        labels[forward ? second : first], key, true);
     }
-}
-
-/// Creates unique identifier for a bond path
-size_t hash_path(const KmerPath& path)
-{
-    size_t seed = 0;
-    for (const auto* bond : path) {
-        // Combine bond indices using simple hash combine
-        boost::hash_combine(seed, bond->getIdx());
-    }
-    return seed;
+    return true;
 }
 
 void check_unsupported_features(const RDKit::ROMol& mol)
@@ -340,13 +498,6 @@ void check_unsupported_features(const RDKit::ROMol& mol)
         throw std::invalid_argument("Molecule must be monomeric (biologics)");
     }
 
-    // monomer lists are not supported
-    if (std::ranges::any_of(
-            atoms, [](auto atom) { return atom->hasProp(MONOMER_LIST); })) {
-        throw std::invalid_argument(
-            "Biologics fingerprinting doesn't support monomer lists.");
-    }
-
     // repetitions are not supported
     if (std::ranges::any_of(atoms, [](auto atom) {
             return atom->hasProp(REPETITION_DUMMY_ID);
@@ -354,64 +505,89 @@ void check_unsupported_features(const RDKit::ROMol& mol)
         throw std::invalid_argument(
             "Biologics fingerprinting doesn't support monomer repetitions.");
     }
-
-    // unknown monomers are not supported
-    if (std::ranges::any_of(
-            atoms, [](auto atom) { return atom->hasProp(UNKNOWN_MONOMER); })) {
-        throw std::invalid_argument(
-            "Biologics fingerprinting doesn't support unknown monomers.");
-    }
 }
 
-/// Checks if bond is a valid biologics bond
-bool is_interesting_bond(const RDKit::Bond* bond)
+/// Reads the linkage of a non-pairing bond used by the fingerprint.
+bool get_interesting_linkage(const RDKit::Bond* bond, std::string& linkage)
 {
-    std::string attachment_point;
-    // Exclude hydrogen bonds
-    return bond->getPropIfPresent(LINKAGE, attachment_point) &&
-           !attachment_point.starts_with("pair");
+    return bond->getPropIfPresent(LINKAGE, linkage) &&
+           !linkage.starts_with("pair");
 }
 
-} // anonymous namespace
+/** @brief Replaces linkages with the primary and any distinct second linkage.
+ *  @return Whether the bond had a non-pairing linkage.
+ */
+bool enumerate_bonds(const RDKit::Bond* bond,
+                     std::vector<std::string>& linkages)
+{
+    linkages.clear();
+    std::string primary;
+    if (!get_interesting_linkage(bond, primary)) {
+        return false;
+    }
+    linkages.push_back(std::move(primary));
 
-void process_kmers(const RDKit::ROMol& mol, unsigned int k,
-                   const std::function<void(const KmerPath&)>& callback)
+    std::string secondary;
+    if (bond->getPropIfPresent(CUSTOM_BOND, secondary) &&
+        secondary != linkages.front()) {
+        linkages.push_back(std::move(secondary));
+    }
+    return true;
+}
+
+/** @brief Rejects walks revisiting a monomer when emitting wildcard paths. */
+bool is_simple_path(const RDKit::Atom* start, const KmerPath& path)
+{
+    const auto* atom = start;
+    for (auto it = path.begin(); it != path.end(); ++it) {
+        atom = (*it)->getOtherAtom(atom);
+        if (atom == start ||
+            std::any_of(path.begin(), it, [atom](const auto* previous) {
+                return previous->getBeginAtom() == atom ||
+                       previous->getEndAtom() == atom;
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Reports the starting atom so callers can recover the order of each walk.
+void walk_kmers(const RDKit::ROMol& mol, unsigned int k, bool cross_symmetric,
+                const auto& callback)
 {
     if (k < 2) {
         throw std::invalid_argument(
             fmt::format("k must be at least 2, got {}", k));
     }
 
-    std::unordered_set<size_t> seen_paths; // Track unique paths
-    KmerPath current_path;                 // Reused path vector
+    KmerPath current_path;
     current_path.reserve(k - 1);
+    std::string linkage;
 
     // Recursive DFS helper
-    std::function<void(const RDKit::Atom*, const RDKit::Atom*)> dfs =
-        [&](const RDKit::Atom* atom, const RDKit::Atom* parent) {
-            // If we've reached target length, process the k-mer
+    std::function<void(const RDKit::Atom*, const RDKit::Atom*,
+                       const RDKit::Atom*)>
+        dfs = [&](const RDKit::Atom* start, const RDKit::Atom* atom,
+                  const RDKit::Atom* parent) {
             if (current_path.size() == k - 1) {
-                const auto path_hash = hash_path(current_path);
-                if (!seen_paths.contains(path_hash)) {
-                    seen_paths.insert(path_hash);
-                    callback(current_path);
-                }
+                callback(start, current_path);
                 return;
             }
 
             // Explore neighbors via biologics bonds
             for (const auto* bond : mol.atomBonds(atom)) {
-                if (!is_interesting_bond(bond)) {
+                if (!get_interesting_linkage(bond, linkage)) {
                     continue;
                 }
 
-                // Only traverse bonds in the forward direction
-                if (bond->getBeginAtomIdx() != atom->getIdx()) {
+                if (bond->getBeginAtom() != atom &&
+                    !(cross_symmetric &&
+                      is_symmetric_connection(bond, linkage))) {
                     continue;
                 }
 
-                const auto* neighbor =
-                    mol.getAtomWithIdx(bond->getEndAtomIdx());
+                const auto* neighbor = bond->getOtherAtom(atom);
 
                 // Don't go backwards
                 if (neighbor == parent) {
@@ -420,59 +596,146 @@ void process_kmers(const RDKit::ROMol& mol, unsigned int k,
 
                 // Extend the path
                 current_path.push_back(bond);
-                dfs(neighbor, atom);
+                dfs(start, neighbor, atom);
                 current_path.pop_back(); // Backtrack
             }
         };
 
     // Start DFS from every monomer atom
-    for (auto start_atom : mol.atoms()) {
-        dfs(start_atom, nullptr);
+    for (const auto* start : mol.atoms()) {
+        dfs(start, start, nullptr);
     }
+}
+
+} // anonymous namespace
+
+void process_kmers(const RDKit::ROMol& mol, unsigned int k,
+                   const std::function<void(const KmerPath&)>& callback)
+{
+    walk_kmers(mol, k, false, [&](const RDKit::Atom*, const KmerPath& path) {
+        callback(path);
+    });
 }
 
 std::unique_ptr<ExplicitBitVect>
 generate_biologics_fingerprint(const RDKit::ROMol& mol,
                                const BiologicsFingerprintConfig& config)
 {
-    // we want to limit the supported feature for now
     check_unsupported_features(mol);
+    if (config.num_hashes == 0) {
+        throw std::invalid_argument("Fingerprint hash count must be positive");
+    }
 
     const auto layout = compute_fingerprint_layout(config);
     BloomFilter bloom_filter{layout, config.num_hashes};
 
-    // Reusable buffer for building keys
-    fmt::memory_buffer key_buffer;
+    std::string key;
+    std::vector<std::string> begin_labels;
+    std::vector<std::string> end_labels;
+    std::vector<std::string> linkages;
+    for (const auto* atom : mol.atoms()) {
+        const auto polymer_type = get_polymer_type(atom);
+        const auto wildcard = wildcard_monomer(polymer_type);
+        if (!wildcard.empty()) {
+            bloom_filter.update(
+                fmt::format("monomer:{}:{}", wildcard, polymer_type));
+        }
 
-    // Add atom features
-    for (auto atom : mol.atoms()) {
-        key_buffer.clear();
-        append_atom_key(atom, key_buffer);
-        bloom_filter.update(key_buffer);
-    }
-
-    // Add k-mer features
-    for (unsigned int k = 2; k <= config.max_k; ++k) {
-        process_kmers(mol, k, [&](const KmerPath& kmer) {
-            // Build composite key from all bonds in the k-mer
-            key_buffer.clear();
-            fmt::format_to(std::back_inserter(key_buffer), "sequence");
-            for (auto bond : kmer) {
-                fmt::format_to(std::back_inserter(key_buffer), ":");
-                append_bond_key(bond, key_buffer);
+        if (!enumerate_monomers(atom, begin_labels)) {
+            continue;
+        }
+        std::vector<unsigned int> common;
+        for (const auto& label : begin_labels) {
+            key = fmt::format("monomer:{}:{}", label, polymer_type);
+            if (begin_labels.size() == 1) {
+                bloom_filter.update(key);
+            } else if (!bloom_filter.intersect_key(key, common)) {
+                break;
             }
-            bloom_filter.update(key_buffer);
-        });
+        }
+        bloom_filter.update(common);
     }
 
-    // Add cycle features
+    for (const auto* bond : mol.bonds()) {
+        if (!enumerate_bonds(bond, linkages)) {
+            continue;
+        }
+        const auto* begin = bond->getBeginAtom();
+        const auto* end = bond->getEndAtom();
+        const std::string begin_unknown{
+            wildcard_monomer(get_polymer_type(begin))};
+        const std::string end_unknown{wildcard_monomer(get_polymer_type(end))};
+        const std::span<const std::string> wildcard_begin{
+            &begin_unknown, begin_unknown.empty() ? 0u : 1u};
+        const std::span<const std::string> wildcard_end{
+            &end_unknown, end_unknown.empty() ? 0u : 1u};
+        if (config.max_k >= 2) {
+            enumerate_monomers(begin, begin_labels);
+            enumerate_monomers(end, end_labels);
+        }
+        const auto& primary = linkages.front();
+        for (const auto& linkage : linkages) {
+            // The second-linkage key describes both linkages on one bond.
+            const auto prefix =
+                linkage == primary ? "sequence:"
+                                   : fmt::format("second_linkage:{}:", linkage);
+            // Asymmetric secondary attachments fix the endpoint order.
+            const bool canonicalize =
+                linkage == primary || has_equal_attachment_points(linkage);
+            hash_bond(bloom_filter, bond, wildcard_begin, wildcard_end, prefix,
+                      canonicalize, key);
+            if (config.max_k >= 2) {
+                hash_bond(bloom_filter, bond, begin_labels, end_labels, prefix,
+                          canonicalize, key);
+                hash_bond(bloom_filter, bond, wildcard_begin, end_labels,
+                          prefix, canonicalize, key);
+                hash_bond(bloom_filter, bond, begin_labels, wildcard_end,
+                          prefix, canonicalize, key);
+            }
+        }
+    }
+
+    // Two-monomer paths are covered by the bond loop.
+    for (unsigned int k = 3; k <= config.max_k; ++k) {
+        walk_kmers(
+            mol, k, true, [&](const RDKit::Atom* start, const KmerPath& kmer) {
+                if (make_path_key(start, kmer, false, begin_labels, end_labels,
+                                  key)) {
+                    bloom_filter.update(key);
+                }
+                if (!is_simple_path(start, kmer)) {
+                    return;
+                }
+                if (make_path_key(start, kmer, true, begin_labels, end_labels,
+                                  key)) {
+                    bloom_filter.update(key);
+                }
+
+                // Keep the other labels by masking one position at a time.
+                const auto add_single_wildcard = [&](const RDKit::Atom* atom) {
+                    if (!wildcard_monomer(get_polymer_type(atom)).empty() &&
+                        make_path_key(start, kmer, false, begin_labels,
+                                      end_labels, key, atom)) {
+                        bloom_filter.update(key);
+                    }
+                };
+                const auto* atom = start;
+                add_single_wildcard(atom);
+                for (const auto* bond : kmer) {
+                    atom = bond->getOtherAtom(atom);
+                    add_single_wildcard(atom);
+                }
+            });
+    }
+
     constexpr bool includeDativeBonds = true;
     std::vector<std::vector<int>> rings;
     if (RDKit::MolOps::findSSSR(mol, rings, includeDativeBonds)) {
         for (const auto& cycle : rings) {
-            key_buffer.clear();
-            append_cycle_key(mol, cycle, key_buffer);
-            bloom_filter.update(key_buffer);
+            key.clear();
+            if (append_cycle_key(mol, cycle, begin_labels, key)) {
+                bloom_filter.update(key);
+            }
         }
     }
 

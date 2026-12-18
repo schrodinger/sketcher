@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <boost/noncopyable.hpp>
 
@@ -78,6 +79,40 @@ RDKIT_EXTENSIONS_API bool is_wedge_or_dash(const RDKit::Bond& bond);
 RDKIT_EXTENSIONS_API void wedgeMolBonds(RDKit::ROMol& mol,
                                         const RDKit::Conformer* conf,
                                         bool keep_existing_wedges = false);
+
+/**
+ * Mirror the wedges and dashes of an already-wedged template molecule onto a
+ * molecule that has been aligned to it, so that shared stereocenters are drawn
+ * the same way in both. Any wedges or dashes that mol already has are cleared
+ * first.
+ *
+ * For each wedged or dashed bond in template_mol, the bond's begin atom is
+ * taken to be the stereocenter. The corresponding bond in mol is wedged
+ * (reversed in place if necessary so that it begins at the stereocenter) only
+ * if all of the following hold:
+ *   - both ends of the template bond are mapped
+ *   - the mapped stereocenter in mol has a tetrahedral chiral tag
+ *   - the mapped stereocenter doesn't already have a wedge or dash
+ *   - the mapped bond exists in mol and is a single bond
+ * The wedge direction is always derived from the chiral tag of mol, so the
+ * stereochemistry of mol is never changed. Finally, any remaining stereocenters
+ * in mol are wedged by wedgeMolBonds(). Atom and bond indices of mol are
+ * preserved.
+ *
+ * @param mol The molecule to wedge. Modified in place. Must have a conformer.
+ * @param template_mol The wedged reference molecule. Must have a conformer.
+ * @param template_to_mol Atom mapping. The position in the vector is the atom
+ * index in template_mol, and the value is the corresponding atom index in mol,
+ * or a negative number if that template atom is unmapped. Must have one entry
+ * per template atom.
+ * @throw std::invalid_argument If the mapping length doesn't match the number
+ * of template atoms, if either molecule has no conformer or has a 3D conformer,
+ * or if a mapped index is out of range for mol. mol is left unchanged in that
+ * case.
+ */
+RDKIT_EXTENSIONS_API void
+copyWedgesFromMapping(RDKit::ROMol& mol, const RDKit::ROMol& template_mol,
+                      const std::vector<int>& template_to_mol);
 
 } // namespace rdkit_extensions
 } // namespace schrodinger

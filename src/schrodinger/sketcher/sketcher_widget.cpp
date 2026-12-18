@@ -8,6 +8,7 @@
 #include <QCursor>
 #include <QGraphicsSvgItem>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMimeData>
 #include <QScreen>
 #include <QSvgRenderer>
@@ -252,6 +253,13 @@ SketcherWidget::SketcherWidget(QWidget* parent,
             emit representationChanged();
         }
     });
+    m_database_connection =
+        rdkit_extensions::MonomerDatabase::instance().subscribeToChanges(
+            [model = m_mol_model]() {
+                QMetaObject::invokeMethod(model,
+                                          &MolModel::onMonomerDatabaseChanged,
+                                          Qt::AutoConnection);
+            });
     connect(m_ui->view, &View::pinchGestureFinished, this,
             &SketcherWidget::representationChanged);
     connect(m_scene, &Scene::representationChangingAtomDragFinished, this,
