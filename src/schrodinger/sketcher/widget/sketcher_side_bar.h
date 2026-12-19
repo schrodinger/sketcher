@@ -57,6 +57,7 @@ class SKETCHER_API SketcherSideBar : public SketcherView
     void disconnectAllUpdateWidgetsEnabled();
 
   signals:
+    void toolSetRequested(ToolSet tool_set);
     void selectAllRequested();
     void clearSelectionRequested();
     void invertSelectionRequested();

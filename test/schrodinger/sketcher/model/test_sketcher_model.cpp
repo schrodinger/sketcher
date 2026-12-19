@@ -254,6 +254,7 @@ BOOST_AUTO_TEST_CASE(get_set_signal)
                  "CC", rdkit_extensions::ChainType::CHEM))},
         {ModelKey::INTERFACE_TYPE, InterfaceType::ATOMISTIC},
         {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::MONOMERIC)},
+        {ModelKey::HAS_REACTION_OBJECTS, true},
         {ModelKey::MOLECULE_TYPE,
          QVariant::fromValue(MoleculeType::ATOMISTIC)}};
 

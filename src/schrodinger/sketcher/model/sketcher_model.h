@@ -330,6 +330,7 @@ enum class ModelKey {
                              ///   monomer: an RNA or CHEM
                              ///   rdkit_extensions::MonomerID, with an empty
                              ///   symbol if there is none
+    HAS_REACTION_OBJECTS,    /// whether there is an arrow or plus sign
 };
 
 enum class MoleculeType {

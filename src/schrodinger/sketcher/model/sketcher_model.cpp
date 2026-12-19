@@ -97,6 +97,7 @@ std::vector<ModelKey> get_model_keys()
         ModelKey::INTERFACE_TYPE,
         ModelKey::TOOL_SET,
         ModelKey::MOLECULE_TYPE,
+        ModelKey::HAS_REACTION_OBJECTS,
         ModelKey::AMINO_ACID_DB_MONOMER,
         ModelKey::NUCLEIC_ACID_DB_MONOMER,
     };
@@ -169,6 +170,7 @@ static std::unordered_map<ModelKey, QVariant> get_default_model_values()
              CustomMonomer{"", rdkit_extensions::ChainType::PEPTIDE})},
         {ModelKey::INTERFACE_TYPE, InterfaceType::ATOMISTIC_OR_MONOMERIC},
         {ModelKey::TOOL_SET, QVariant::fromValue(ToolSet::ATOMISTIC)},
+        {ModelKey::HAS_REACTION_OBJECTS, false},
         {ModelKey::MOLECULE_TYPE, QVariant::fromValue(MoleculeType::EMPTY)},
         {ModelKey::AMINO_ACID_DB_MONOMER, no_db_monomer},
         {ModelKey::NUCLEIC_ACID_DB_MONOMER, no_db_monomer},

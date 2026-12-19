@@ -691,6 +691,12 @@ export async function openSketcher(page) {
   return sk;
 }
 
+export async function expectToolSet(page, monomeric) {
+  await expect.poll(async () => (await widgetState(page, 'monomeric_btn')).checked).toBe(monomeric);
+  expect((await widgetState(page, 'atomistic_btn')).checked).toBe(!monomeric);
+  await expect.poll(() => isWidgetVisible(page, 'amino_monomer_btn')).toBe(monomeric);
+}
+
 export const center = (rect) => ({
   x: rect.centerX ?? rect.x + rect.width / 2,
   y: rect.centerY ?? rect.y + rect.height / 2,

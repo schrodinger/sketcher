@@ -20,6 +20,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QString>
 #include <QTextEdit>
 
@@ -244,9 +245,114 @@ BOOST_AUTO_TEST_CASE(test_cut_copy_paste_monomeric)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_sidebar_conversion_history)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* model = sk.m_mol_model;
+    auto* tools = sk.m_sketcher_model;
+    auto* history = sk.m_undo_stack;
+    auto* atom = sk.findChild<QAbstractButton*>("atomistic_btn");
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    auto* stack = sk.findChild<QStackedWidget*>("atomistic_or_monomeric_stack");
+    BOOST_REQUIRE(atom && mono && stack);
+    tools->setValue(ModelKey::DRAW_TOOL, DrawTool::ATOM);
+    sk.addFromString("PEPTIDE1{A.G}|PEPTIDE2{C}$$$$V2.0", Format::HELM);
+    const auto smiles = sk.getString(Format::SMILES);
+    model->translateByVector({13.0, -4.0, 0.0});
+    const auto original = model->getMol()->getConformer().getAtomPos(0);
+    auto check = [&](bool monomeric) {
+        BOOST_TEST(model->isMonomeric() == monomeric);
+        BOOST_TEST(atom->isEnabled());
+        BOOST_TEST(mono->isEnabled());
+        BOOST_TEST(atom->isChecked() == !monomeric);
+        BOOST_TEST(mono->isChecked() == monomeric);
+        BOOST_CHECK(tools->getToolSet() ==
+                    (monomeric ? ToolSet::MONOMERIC : ToolSet::ATOMISTIC));
+        BOOST_CHECK(stack->currentWidget()->objectName() ==
+                    (monomeric ? "monomeric_page" : "atomistic_page"));
+        if (!model->hasSelection()) {
+            BOOST_TEST(is_monomeric_draw_tool(tools->getDrawTool()) ==
+                       monomeric);
+        }
+        BOOST_TEST(sk.getString(Format::SMILES) == smiles);
+        const auto* mol = model->getMol();
+        BOOST_REQUIRE(mol->getNumAtoms() >= 3);
+        BOOST_TEST((mol->getNumAtoms() == 3) == monomeric);
+        const auto& conf = mol->getConformer();
+        if (monomeric) {
+            BOOST_TEST((conf.getAtomPos(0) - original).length() == 0.0);
+        }
+        BOOST_TEST((conf.getAtomPos(0) - conf.getAtomPos(1)).length() > 0.0);
+    };
+    check(true);
+    model->selectAll();
+    const int before = history->index();
+    mono->click();
+    BOOST_TEST(history->index() == before);
+    atom->click();
+    BOOST_TEST(history->index() == before + 1);
+    BOOST_TEST(!model->hasSelection());
+    check(false);
+    history->undo();
+    BOOST_TEST(model->getSelectedAtoms().size() == 3);
+    check(true);
+    history->redo();
+    check(false);
+    // Select All activates a tool shared by both palettes. Switch back to
+    // drawing to exercise tool restoration during conversion and undo.
+    BOOST_CHECK(tools->getDrawTool() == DrawTool::SELECT);
+    tools->setValue(ModelKey::DRAW_TOOL, DrawTool::ATOM);
+    mono->click();
+    BOOST_TEST(history->index() == before + 2);
+    check(true);
+    history->undo();
+    check(false);
+    history->redo();
+    check(true);
+}
+
+BOOST_AUTO_TEST_CASE(test_sidebar_conversion_failure)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    // The atomistic converter cannot assign hydrogen bonds to an A-A pair.
+    sk.addFromString("RNA1{R(A)P}|RNA2{R(A)P}$RNA1,RNA2,2:pair-2:pair$$$V2.0",
+                     Format::HELM);
+    const auto helm = sk.getString(Format::HELM);
+    const auto before = sk.m_undo_stack->index();
+    sk.findChild<QAbstractButton*>("atomistic_btn")->click();
+    BOOST_TEST(sk.m_undo_stack->index() == before);
+    BOOST_TEST(sk.getString(Format::HELM) == helm);
+    BOOST_CHECK(sk.m_sketcher_model->getToolSet() == ToolSet::MONOMERIC);
+    BOOST_TEST(sk.findChild<QAbstractButton*>("monomeric_btn")->isChecked());
+    auto* error = sk.findChild<MessageBoxDialog*>();
+    BOOST_REQUIRE(error != nullptr);
+    error->close();
+}
+
+BOOST_AUTO_TEST_CASE(test_sidebar_multiple_pluses_with_molecule)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* model = sk.m_mol_model;
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    model->addAtom(Element::C, {0.0, 0.0, 0.0});
+    BOOST_TEST(mono->isEnabled());
+    model->addNonMolecularObject(NonMolecularType::RXN_PLUS, {2.0, 0.0, 0.0});
+    model->addNonMolecularObject(NonMolecularType::RXN_PLUS, {4.0, 0.0, 0.0});
+    BOOST_TEST(!mono->isEnabled());
+    sk.m_undo_stack->undo();
+    BOOST_TEST(!mono->isEnabled());
+    sk.m_undo_stack->undo();
+    BOOST_TEST(mono->isEnabled());
+    sk.m_undo_stack->redo();
+    BOOST_TEST(!mono->isEnabled());
+}
+
 /**
  * Reaction arrows and plus signs prevent switching to monomeric tools until
- * the workspace is empty, including after deleting atoms and undoing edits.
+ * the last reaction object is removed, including after undoing edits.
  */
 BOOST_DATA_TEST_CASE(test_reaction_objects_prevent_monomeric_tools_SKETCH_2925,
                      boost::unit_test::data::make({false, true}),
@@ -287,6 +393,7 @@ BOOST_DATA_TEST_CASE(test_reaction_objects_prevent_monomeric_tools_SKETCH_2925,
     check_workspace_type(false);
 
     model->addAtom(Element::C, {5.0, 0.0, 0.0});
+    check_workspace_type(false);
     model->remove({model->getMol()->getAtomWithIdx(0)}, {}, {}, {}, {});
     check_workspace_type(false);
     model->remove({}, {}, {}, {}, model->getNonMolecularObjects());
@@ -1931,12 +2038,16 @@ BOOST_AUTO_TEST_CASE(test_addTextToMolModel)
     const std::string MONOMERIC_STRING = "PEPTIDE1{D.E.F.G}$$$$V2.0";
     const std::string ATOMISTIC_STRING = "CCC";
 
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    auto* atom = sk.findChild<QAbstractButton*>("atomistic_btn");
     sk.setInterfaceType(InterfaceType::ATOMISTIC);
+    BOOST_TEST(!mono->isEnabled());
     BOOST_CHECK_THROW(sk.addTextToMolModel(MONOMERIC_STRING), std::exception);
     BOOST_CHECK_NO_THROW(sk.addTextToMolModel(ATOMISTIC_STRING));
     sk.clear();
 
     sk.setInterfaceType(InterfaceType::MONOMERIC);
+    BOOST_TEST(!atom->isEnabled());
     BOOST_CHECK_THROW(sk.addTextToMolModel(ATOMISTIC_STRING), std::exception);
     BOOST_CHECK_NO_THROW(sk.addTextToMolModel(MONOMERIC_STRING));
     sk.clear();
