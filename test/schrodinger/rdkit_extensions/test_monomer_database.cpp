@@ -388,6 +388,83 @@ BOOST_AUTO_TEST_CASE(TestNonExistingResidue)
     BOOST_REQUIRE(pdb_code.has_value() == false);
 }
 
+BOOST_AUTO_TEST_CASE(TestMonomerInfoCacheTracksDatabaseChanges)
+{
+    auto& db = MonomerDatabase::instance();
+    db.resetMonomerDefinitions();
+
+    const auto core_alanine = db.getMonomerInfo("A", ChainType::PEPTIDE);
+    BOOST_REQUIRE(core_alanine.smiles.has_value());
+    const auto cached_alanine = db.getMonomerInfo(" A ", ChainType::PEPTIDE);
+    BOOST_REQUIRE(cached_alanine.smiles.has_value());
+    BOOST_CHECK_EQUAL(*cached_alanine.smiles, *core_alanine.smiles);
+    const auto cached_alanine_smiles =
+        db.getMonomerSmiles(" A ", ChainType::PEPTIDE);
+    BOOST_REQUIRE(cached_alanine_smiles.has_value());
+    BOOST_CHECK_EQUAL(*cached_alanine_smiles, *core_alanine.smiles);
+
+    const auto rna_adenine = db.getMonomerInfo("A", ChainType::RNA);
+    BOOST_REQUIRE(rna_adenine.smiles.has_value());
+    BOOST_CHECK_NE(*rna_adenine.smiles, *core_alanine.smiles);
+    const auto rna_adenine_smiles = db.getMonomerSmiles("A", ChainType::RNA);
+    BOOST_REQUIRE(rna_adenine_smiles.has_value());
+    BOOST_CHECK_EQUAL(*rna_adenine_smiles, *rna_adenine.smiles);
+
+    const auto missing = db.getMonomerInfo("CacheTest", ChainType::PEPTIDE);
+    BOOST_CHECK(!missing.smiles.has_value());
+    BOOST_CHECK(
+        !db.getMonomerSmiles("CacheTest", ChainType::PEPTIDE).has_value());
+
+    constexpr std::string_view custom_json = R"JSON([{
+        "symbol": "A",
+        "polymer_type": "PEPTIDE",
+        "natural_analog": "A",
+        "smiles": "NCC",
+        "name": "Cached alanine override",
+        "monomer_type": "Backbone",
+        "author": "test"
+    }, {
+        "symbol": "CacheTest",
+        "polymer_type": "PEPTIDE",
+        "natural_analog": "A",
+        "smiles": "NCCC",
+        "name": "Cached new monomer",
+        "monomer_type": "Backbone",
+        "author": "test"
+    }])JSON";
+    const auto [succeeded, failed] = db.loadMonomersFromJson(custom_json);
+    BOOST_REQUIRE_EQUAL(succeeded.size(), 2);
+    BOOST_CHECK(failed.empty());
+
+    const auto overridden = db.getMonomerInfo("A", ChainType::PEPTIDE);
+    BOOST_REQUIRE(overridden.name.has_value());
+    BOOST_REQUIRE(overridden.smiles.has_value());
+    BOOST_CHECK_EQUAL(*overridden.name, "Cached alanine override");
+    const auto overridden_smiles = db.getMonomerSmiles("A", ChainType::PEPTIDE);
+    BOOST_REQUIRE(overridden_smiles.has_value());
+    BOOST_CHECK_EQUAL(*overridden_smiles, *overridden.smiles);
+    const auto added = db.getMonomerInfo("CacheTest", ChainType::PEPTIDE);
+    BOOST_REQUIRE(added.name.has_value());
+    BOOST_REQUIRE(added.smiles.has_value());
+    BOOST_CHECK_EQUAL(*added.name, "Cached new monomer");
+    const auto added_smiles =
+        db.getMonomerSmiles("CacheTest", ChainType::PEPTIDE);
+    BOOST_REQUIRE(added_smiles.has_value());
+    BOOST_CHECK_EQUAL(*added_smiles, *added.smiles);
+
+    db.resetMonomerDefinitions();
+    const auto restored = db.getMonomerInfo("A", ChainType::PEPTIDE);
+    BOOST_REQUIRE(restored.smiles.has_value());
+    BOOST_CHECK_EQUAL(*restored.smiles, *core_alanine.smiles);
+    const auto restored_smiles = db.getMonomerSmiles("A", ChainType::PEPTIDE);
+    BOOST_REQUIRE(restored_smiles.has_value());
+    BOOST_CHECK_EQUAL(*restored_smiles, *core_alanine.smiles);
+    BOOST_CHECK(
+        !db.getMonomerInfo("CacheTest", ChainType::PEPTIDE).smiles.has_value());
+    BOOST_CHECK(
+        !db.getMonomerSmiles("CacheTest", ChainType::PEPTIDE).has_value());
+}
+
 BOOST_AUTO_TEST_CASE(TestGetNaturalAnalog)
 {
     // getNaturalAnalog() now returns std::optional, consistent with other

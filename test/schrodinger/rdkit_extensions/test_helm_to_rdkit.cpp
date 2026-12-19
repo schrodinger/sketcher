@@ -760,6 +760,18 @@ BOOST_DATA_TEST_CASE(
                       std::runtime_error);
 }
 
+BOOST_AUTO_TEST_CASE(TestAttachmentPointsWithRepeatedMonomers)
+{
+    auto mol = helm_to_rdkit("PEPTIDE1{A.A.A.A}$$$$V2.0");
+    auto& monomer_db = MonomerDatabase::instance();
+
+    BOOST_CHECK_NO_THROW(validateAttachmentPoints(*mol, &monomer_db));
+
+    mol->getBondWithIdx(0)->setProp(LINKAGE, std::string("R3-R3"));
+    BOOST_CHECK_THROW(validateAttachmentPoints(*mol, &monomer_db),
+                      std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(TestInlineSmilesParsing)
 {
     {
