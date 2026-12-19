@@ -4,9 +4,14 @@
 #include <rdkit/GraphMol/ROMol.h>
 #include <rdkit/GraphMol/RWMol.h>
 #include <rdkit/GraphMol/SmilesParse/SmilesParse.h>
+#include <rdkit/GraphMol/SmilesParse/SmilesWrite.h>
 #include <rdkit/GraphMol/Substruct/SubstructMatch.h>
 
+#include <fmt/format.h>
+#include <iostream>
 #include <memory>
+
+#include "schrodinger/rdkit_extensions/capture_rdkit_log.h"
 
 namespace schrodinger
 {
@@ -24,6 +29,32 @@ std::vector<unsigned int> make_attch_map(const RDKit::ROMol& mol)
         }
     }
     return attch_map;
+}
+
+std::string canonicalize_smiles(const std::string& smiles)
+{
+    using namespace RDKit::v2::SmilesParse;
+    static const SmilesParserParams smi_opts{
+        .sanitize = false, .removeHs = false, .replacements = {}};
+
+    try {
+        [[maybe_unused]] CaptureRDErrorLog rdkit_log;
+        auto mol = MolFromSmiles(smiles, smi_opts);
+        if (mol) {
+            return RDKit::MolToSmiles(*mol);
+        }
+        std::cerr << fmt::format(
+            "Warning: Unable to canonicalize SMILES '{}'. Using original "
+            "SMILES.\n",
+            smiles);
+    } catch (...) {
+        // If canonicalization fails by exception, keep original string
+        std::cerr << fmt::format(
+            "Warning: Exception while canonicalizing SMILES '{}'. Using "
+            "original SMILES.\n",
+            smiles);
+    }
+    return smiles;
 }
 
 void neutralizeAtoms(RDKit::ROMol& mol)

@@ -21,7 +21,6 @@ const std::string PEPTIDE_SIDE_CHAIN_LINKAGE{"R3-R3"};
 const std::string HYDROGEN_BOND_LINKAGE{"pair-pair"};
 const std::string HELM_MODEL{"HELM_MODEL"};
 const std::string MONOMER_LIST{"MONOMER_LIST"};
-const std::string UNKNOWN_MONOMER{"UNKNOWN_MONOMER"};
 const std::string REPETITION_DUMMY_ID{"REPETITION_DUMMY_ID"};
 const std::string CANONICAL_SMILES{"CANONICAL_SMILES"};
 

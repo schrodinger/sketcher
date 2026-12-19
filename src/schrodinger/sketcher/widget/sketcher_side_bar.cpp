@@ -134,12 +134,9 @@ void SketcherSideBar::updateWidgetsEnabled()
                 ui->monomeric_page);
         }
     } else {
-        // both types of interface are allowed, but we can't have both in the
-        // workspace at the same time, so disable the atomistic or monomer
-        // buttons if there's already a molecule of the other type
+        ui->monomeric_btn->setEnabled(
+            !model->getValueBool(ModelKey::HAS_REACTION_OBJECTS));
         auto mol_type = model->getMoleculeType();
-        ui->atomistic_btn->setEnabled(mol_type != MoleculeType::MONOMERIC);
-        ui->monomeric_btn->setEnabled(mol_type != MoleculeType::ATOMISTIC);
         // make sure that the correct button is checked if the molecule type is
         // not EMPTY
         if (mol_type == MoleculeType::ATOMISTIC) {
@@ -154,8 +151,9 @@ void SketcherSideBar::onAtomisticOrMonomerButtonClicked(QAbstractButton* button)
 {
     ToolSet tool_set =
         button == ui->atomistic_btn ? ToolSet::ATOMISTIC : ToolSet::MONOMERIC;
-    // this setValue() call will trigger a call to updateCheckState
-    getModel()->setValue(ModelKey::TOOL_SET, tool_set);
+    if (tool_set != getModel()->getToolSet()) {
+        emit toolSetRequested(tool_set);
+    }
 }
 
 void SketcherSideBar::updateCheckState()

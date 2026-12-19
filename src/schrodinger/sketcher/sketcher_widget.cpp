@@ -8,6 +8,7 @@
 #include <QCursor>
 #include <QGraphicsSvgItem>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMimeData>
 #include <QScreen>
 #include <QSvgRenderer>
@@ -252,6 +253,13 @@ SketcherWidget::SketcherWidget(QWidget* parent,
             emit representationChanged();
         }
     });
+    m_database_connection =
+        rdkit_extensions::MonomerDatabase::instance().subscribeToChanges(
+            [model = m_mol_model]() {
+                QMetaObject::invokeMethod(model,
+                                          &MolModel::onMonomerDatabaseChanged,
+                                          Qt::AutoConnection);
+            });
     connect(m_ui->view, &View::pinchGestureFinished, this,
             &SketcherWidget::representationChanged);
     connect(m_scene, &Scene::representationChangingAtomDragFinished, this,
@@ -1105,6 +1113,28 @@ void SketcherWidget::connectTopBarSlots()
 
 void SketcherWidget::connectSideBarSlots()
 {
+    connect(m_ui->side_bar_wdg, &SketcherSideBar::toolSetRequested, this,
+            [this](ToolSet tool_set) {
+                if (m_mol_model->isEmpty()) {
+                    m_sketcher_model->setValue(ModelKey::TOOL_SET, tool_set);
+                    return;
+                }
+                // The model change synchronizes the tools, including on
+                // undo/redo.
+                try {
+                    m_mol_model->convertBetweenAtomisticAndMonomeric();
+                } catch (const std::exception& exc) {
+                    m_ui->side_bar_wdg->updateWidgetsEnabled();
+                    // A failed conversion leaves the model unchanged
+                    const bool to_atomistic = m_mol_model->isMonomeric();
+                    auto text =
+                        QString("Could not convert this structure to %1:\n%2")
+                            .arg(to_atomistic ? "atomistic" : "monomeric",
+                                 exc.what());
+                    show_error_dialog("Conversion Error", text, window());
+                }
+            });
+
     // Connect "Select Options" widget
     connect(m_ui->side_bar_wdg, &SketcherSideBar::selectAllRequested,
             m_mol_model, &MolModel::selectAll);
@@ -2048,6 +2078,8 @@ void SketcherWidget::onMolModelChanged(const bool molecule_changed)
     // allow the workspace to contain both atomistic and monomeric models at
     // the same time; it must be one or the other (or empty).
     std::unordered_map<ModelKey, QVariant> kv_pairs;
+    kv_pairs.emplace(ModelKey::HAS_REACTION_OBJECTS,
+                     m_mol_model->hasReactionObjects());
     auto interface = m_sketcher_model->getInterfaceType();
     if (m_mol_model->isEmpty()) {
         kv_pairs.emplace(ModelKey::MOLECULE_TYPE,

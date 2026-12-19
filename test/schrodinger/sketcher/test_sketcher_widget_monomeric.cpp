@@ -3,24 +3,31 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
 #include <QAbstractButton>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDialogButtonBox>
+#include <QGraphicsSceneHelpEvent>
+#include <QImage>
+#include <QPainter>
 #include <QKeyEvent>
 #include <QAction>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QString>
 #include <QTextEdit>
 
 #include <rdkit/GraphMol/GraphMol.h>
 #include <boost/test/data/test_case.hpp>
 #include <boost/test/unit_test.hpp>
+#include <fmt/format.h>
 
 #include "schrodinger/rdkit_extensions/convert.h"
 #include "schrodinger/rdkit_extensions/helm.h"
@@ -32,6 +39,7 @@
 #include "schrodinger/sketcher/menu/cut_copy_action_manager.h"
 #include "schrodinger/sketcher/menu/monomer_context_menu.h"
 #include "schrodinger/sketcher/molviewer/coord_utils.h"
+#include "schrodinger/sketcher/molviewer/monomer_constants.h"
 #include "schrodinger/sketcher/molviewer/monomer_utils.h"
 #include "schrodinger/sketcher/rdkit/monomeric.h"
 #include "schrodinger/sketcher/sketcher_widget.h"
@@ -40,6 +48,7 @@
 #include "schrodinger/sketcher/widget/sketcher_top_bar.h"
 #include "custom_monomer_test_helpers.h"
 #include "monomer_database_test_helpers.h"
+#include "monomer_database_update_test_data.h"
 #include "sketcher_widget_test_fixture.h"
 #include "test_common.h"
 
@@ -236,9 +245,114 @@ BOOST_AUTO_TEST_CASE(test_cut_copy_paste_monomeric)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_sidebar_conversion_history)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* model = sk.m_mol_model;
+    auto* tools = sk.m_sketcher_model;
+    auto* history = sk.m_undo_stack;
+    auto* atom = sk.findChild<QAbstractButton*>("atomistic_btn");
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    auto* stack = sk.findChild<QStackedWidget*>("atomistic_or_monomeric_stack");
+    BOOST_REQUIRE(atom && mono && stack);
+    tools->setValue(ModelKey::DRAW_TOOL, DrawTool::ATOM);
+    sk.addFromString("PEPTIDE1{A.G}|PEPTIDE2{C}$$$$V2.0", Format::HELM);
+    const auto smiles = sk.getString(Format::SMILES);
+    model->translateByVector({13.0, -4.0, 0.0});
+    const auto original = model->getMol()->getConformer().getAtomPos(0);
+    auto check = [&](bool monomeric) {
+        BOOST_TEST(model->isMonomeric() == monomeric);
+        BOOST_TEST(atom->isEnabled());
+        BOOST_TEST(mono->isEnabled());
+        BOOST_TEST(atom->isChecked() == !monomeric);
+        BOOST_TEST(mono->isChecked() == monomeric);
+        BOOST_CHECK(tools->getToolSet() ==
+                    (monomeric ? ToolSet::MONOMERIC : ToolSet::ATOMISTIC));
+        BOOST_CHECK(stack->currentWidget()->objectName() ==
+                    (monomeric ? "monomeric_page" : "atomistic_page"));
+        if (!model->hasSelection()) {
+            BOOST_TEST(is_monomeric_draw_tool(tools->getDrawTool()) ==
+                       monomeric);
+        }
+        BOOST_TEST(sk.getString(Format::SMILES) == smiles);
+        const auto* mol = model->getMol();
+        BOOST_REQUIRE(mol->getNumAtoms() >= 3);
+        BOOST_TEST((mol->getNumAtoms() == 3) == monomeric);
+        const auto& conf = mol->getConformer();
+        if (monomeric) {
+            BOOST_TEST((conf.getAtomPos(0) - original).length() == 0.0);
+        }
+        BOOST_TEST((conf.getAtomPos(0) - conf.getAtomPos(1)).length() > 0.0);
+    };
+    check(true);
+    model->selectAll();
+    const int before = history->index();
+    mono->click();
+    BOOST_TEST(history->index() == before);
+    atom->click();
+    BOOST_TEST(history->index() == before + 1);
+    BOOST_TEST(!model->hasSelection());
+    check(false);
+    history->undo();
+    BOOST_TEST(model->getSelectedAtoms().size() == 3);
+    check(true);
+    history->redo();
+    check(false);
+    // Select All activates a tool shared by both palettes. Switch back to
+    // drawing to exercise tool restoration during conversion and undo.
+    BOOST_CHECK(tools->getDrawTool() == DrawTool::SELECT);
+    tools->setValue(ModelKey::DRAW_TOOL, DrawTool::ATOM);
+    mono->click();
+    BOOST_TEST(history->index() == before + 2);
+    check(true);
+    history->undo();
+    check(false);
+    history->redo();
+    check(true);
+}
+
+BOOST_AUTO_TEST_CASE(test_sidebar_conversion_failure)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    // The atomistic converter cannot assign hydrogen bonds to an A-A pair.
+    sk.addFromString("RNA1{R(A)P}|RNA2{R(A)P}$RNA1,RNA2,2:pair-2:pair$$$V2.0",
+                     Format::HELM);
+    const auto helm = sk.getString(Format::HELM);
+    const auto before = sk.m_undo_stack->index();
+    sk.findChild<QAbstractButton*>("atomistic_btn")->click();
+    BOOST_TEST(sk.m_undo_stack->index() == before);
+    BOOST_TEST(sk.getString(Format::HELM) == helm);
+    BOOST_CHECK(sk.m_sketcher_model->getToolSet() == ToolSet::MONOMERIC);
+    BOOST_TEST(sk.findChild<QAbstractButton*>("monomeric_btn")->isChecked());
+    auto* error = sk.findChild<MessageBoxDialog*>();
+    BOOST_REQUIRE(error != nullptr);
+    error->close();
+}
+
+BOOST_AUTO_TEST_CASE(test_sidebar_multiple_pluses_with_molecule)
+{
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto* model = sk.m_mol_model;
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    model->addAtom(Element::C, {0.0, 0.0, 0.0});
+    BOOST_TEST(mono->isEnabled());
+    model->addNonMolecularObject(NonMolecularType::RXN_PLUS, {2.0, 0.0, 0.0});
+    model->addNonMolecularObject(NonMolecularType::RXN_PLUS, {4.0, 0.0, 0.0});
+    BOOST_TEST(!mono->isEnabled());
+    sk.m_undo_stack->undo();
+    BOOST_TEST(!mono->isEnabled());
+    sk.m_undo_stack->undo();
+    BOOST_TEST(mono->isEnabled());
+    sk.m_undo_stack->redo();
+    BOOST_TEST(!mono->isEnabled());
+}
+
 /**
  * Reaction arrows and plus signs prevent switching to monomeric tools until
- * the workspace is empty, including after deleting atoms and undoing edits.
+ * the last reaction object is removed, including after undoing edits.
  */
 BOOST_DATA_TEST_CASE(test_reaction_objects_prevent_monomeric_tools_SKETCH_2925,
                      boost::unit_test::data::make({false, true}),
@@ -279,6 +393,7 @@ BOOST_DATA_TEST_CASE(test_reaction_objects_prevent_monomeric_tools_SKETCH_2925,
     check_workspace_type(false);
 
     model->addAtom(Element::C, {5.0, 0.0, 0.0});
+    check_workspace_type(false);
     model->remove({model->getMol()->getAtomWithIdx(0)}, {}, {}, {}, {});
     check_workspace_type(false);
     model->remove({}, {}, {}, {}, model->getNonMolecularObjects());
@@ -1531,6 +1646,272 @@ BOOST_AUTO_TEST_CASE(
 }
 
 /**
+ * Changing only a natural analog updates the displayed color without
+ * modifying the molecule or its undo history.
+ */
+BOOST_AUTO_TEST_CASE(test_database_change_refreshes_natural_analog_colors)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto load = [](const char* analog) {
+        load_custom_monomers(fmt::format(R"json([
+            {{"symbol":"TestPep", "polymer_type":"PEPTIDE", "natural_analog":"{}",
+              "smiles":"CCC", "name":"test peptide", "monomer_type":"Backbone",
+              "author":"test"}},
+            {{"symbol":"TestBase", "polymer_type":"RNA", "natural_analog":"{}",
+              "smiles":"CCCC", "name":"test base", "monomer_type":"Branch",
+              "author":"test"}}
+        ])json",
+                                         analog, analog),
+                             2);
+    };
+    load("A");
+    sk.addFromString("PEPTIDE1{[TestPep]}|RNA1{R([TestBase])P}$$$$V2.0",
+                     Format::HELM);
+    const auto undo_count = sk.m_undo_stack->count();
+    QSignalSpy changed(&sk, &SketcherWidget::moleculeChanged);
+    auto has_color = [&](unsigned int idx, const QColor& color) {
+        const auto* atom = sk.m_mol_model->getMol()->getAtomWithIdx(idx);
+        const auto* item = sk.m_scene->getGraphicsItemForAtom(atom);
+        QImage image(96, 96, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        sk.m_scene->render(&painter, {}, item->sceneBoundingRect());
+        painter.end();
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                if (image.pixelColor(x, y) == color) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    BOOST_TEST(has_color(0, AMINO_ACID_COLOR_BY_RES_NAME.at("A")));
+    BOOST_TEST(has_color(2, NUCLEIC_ACID_COLOR_BY_RES_NAME.at("A")));
+    load("C");
+    BOOST_TEST(has_color(0, AMINO_ACID_COLOR_BY_RES_NAME.at("C")));
+    BOOST_TEST(has_color(2, NUCLEIC_ACID_COLOR_BY_RES_NAME.at("C")));
+    BOOST_TEST(changed.isEmpty());
+    BOOST_TEST(sk.m_undo_stack->count() == undo_count);
+}
+
+/**
+ * Updating the monomer database updates the affected monomers on the canvas.
+ * The update itself does not add or remove undo commands.
+ */
+BOOST_AUTO_TEST_CASE(test_monomer_database_update_updates_monomers)
+{
+    ResetMonomerDatabase reset_db;
+    TestSketcherWidget& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    auto& db = schrodinger::rdkit_extensions::MonomerDatabase::instance();
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    const auto removed_smiles = db.getMonomerSmiles("Removed", ChainType::CHEM);
+    BOOST_REQUIRE(removed_smiles.has_value());
+    sk.addFromString(std::string(MONOMER_DATABASE_UPDATE_HELM), Format::HELM);
+    const auto original_labels = get_atom_labels(*sk.m_mol_model->getMol());
+    BOOST_REQUIRE_EQUAL(original_labels.size(), 8u);
+    auto has_smiles_tool_tip = [&](unsigned int idx) {
+        const auto* atom = sk.m_mol_model->getMol()->getAtomWithIdx(idx);
+        const auto* item = sk.m_scene->getGraphicsItemForAtom(atom);
+        // The tool tip is generated lazily when it's first shown, so simulate
+        // a hover before reading it.
+        QGraphicsSceneHelpEvent event(QEvent::GraphicsSceneHelp);
+        event.setScenePos(item->scenePos());
+        QCoreApplication::sendEvent(sk.m_scene, &event);
+        // Only SMILES monomers have an image without accompanying text.
+        const auto tool_tip = item->toolTip();
+        return tool_tip.startsWith("<img") &&
+               tool_tip.contains("image/svg+xml");
+    };
+    BOOST_TEST(!has_smiles_tool_tip(2));
+    BOOST_TEST(has_smiles_tool_tip(4));
+    const auto undo_count = sk.m_undo_stack->count();
+    BOOST_REQUIRE(undo_count > 0);
+    QSignalSpy molecule_changed(&sk, &SketcherWidget::moleculeChanged);
+
+    // adding a monomer that doesn't affect the canvas leaves the canvas and
+    // the undo stack alone
+    const auto insert_result = db.insertMonomersFromJson(R"json([
+        {
+          "symbol":"Unused", "polymer_type":"CHEM", "natural_analog":"",
+          "smiles":"[*:1]CCCC(I)(I)CCC[*:2]", "name":"Unused",
+          "monomer_type":"Undefined", "author":"test"
+        }
+    ])json");
+    BOOST_REQUIRE(insert_result.second.empty());
+    BOOST_TEST(get_atom_labels(*sk.m_mol_model->getMol()) == original_labels,
+               boost::test_tools::per_element());
+    BOOST_TEST(sk.m_undo_stack->count() == undo_count);
+    BOOST_TEST(molecule_changed.count() == 0);
+
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    BOOST_TEST(has_smiles_tool_tip(2));
+    BOOST_TEST(!has_smiles_tool_tip(4));
+    const auto* mol = sk.m_mol_model->getMol();
+    BOOST_TEST(
+        get_atom_labels(*mol) ==
+            (std::vector<std::string>{"Moved2", "Reused2", *removed_smiles,
+                                      "Same", "Inline", "MyAla", "A", "MyAla"}),
+        boost::test_tools::per_element());
+    for (const auto* atom : mol->atoms()) {
+        BOOST_TEST(atom->getProp<bool>(SMILES_MONOMER) ==
+                   (atom->getIdx() == 2));
+    }
+    BOOST_TEST(sk.m_undo_stack->count() == undo_count);
+    BOOST_TEST(molecule_changed.count() == 1);
+    const auto updated = sk.getString(Format::HELM);
+    sk.m_undo_stack->undo();
+    BOOST_TEST(sk.isEmpty());
+    sk.m_undo_stack->redo();
+    BOOST_TEST(sk.getString(Format::HELM) == updated);
+}
+
+/**
+ * Check that the only monomer on the canvas is the expected inline SMILES.
+ */
+static void check_single_inline_monomer(const RDKit::ROMol& mol,
+                                        const std::string& smiles)
+{
+    BOOST_REQUIRE_EQUAL(mol.getNumAtoms(), 1u);
+    const auto* atom = mol.getAtomWithIdx(0);
+    BOOST_TEST(atom->getProp<bool>(SMILES_MONOMER));
+    BOOST_TEST(atom->getProp<std::string>(ATOM_LABEL) == smiles);
+}
+
+/**
+ * A database update from a worker thread leaves the molecule untouched until
+ * the GUI thread processes the notification.
+ */
+BOOST_AUTO_TEST_CASE(test_monomer_database_update_from_worker_thread)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    auto& db = schrodinger::rdkit_extensions::MonomerDatabase::instance();
+    const auto smiles = db.getMonomerSmiles("Removed", ChainType::CHEM).value();
+    sk.addFromString("CHEM1{[Removed]}$$$$V2.0", Format::HELM);
+
+    // Wait without processing events so the GUI can't access the database
+    // during the reset.
+    std::thread worker([&db]() { db.resetMonomerDefinitions(); });
+    worker.join();
+    BOOST_TEST(get_atom_labels(*sk.m_mol_model->getMol()) ==
+                   std::vector<std::string>{"Removed"},
+               boost::test_tools::per_element());
+    QCoreApplication::processEvents();
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), smiles);
+}
+
+/**
+ * A second database change must preserve the original structure even when
+ * there was no intervening edit to populate the new dictionary. Exercise
+ * both a rename and an update that leaves the canvas unchanged.
+ */
+BOOST_DATA_TEST_CASE(
+    test_consecutive_monomer_database_updates,
+    boost::unit_test::data::make({std::make_tuple("Reused", "Reused2"),
+                                  std::make_tuple("Same", "Same")}),
+    original, updated)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    const auto& db = schrodinger::rdkit_extensions::MonomerDatabase::instance();
+    const auto smiles = db.getMonomerSmiles(original, ChainType::CHEM).value();
+    sk.addFromString(std::string("CHEM1{[") + original + "]}$$$$V2.0",
+                     Format::HELM);
+    const auto index = sk.m_undo_stack->index();
+    QSignalSpy changed(&sk, &SketcherWidget::moleculeChanged);
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    BOOST_TEST(sk.getString(Format::HELM) ==
+               std::string("CHEM1{[") + updated + "]}$$$$V2.0");
+    BOOST_TEST(changed.size() ==
+               (std::string_view(original) == updated ? 0 : 1));
+    load_custom_monomers("[]", 0);
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), smiles);
+    BOOST_TEST(sk.m_undo_stack->index() == index);
+}
+
+/**
+ * Snapshots from different revisions can use the same symbol for different
+ * structures. A later reset must recover the right SMILES for each one.
+ */
+BOOST_AUTO_TEST_CASE(test_database_change_reused_symbol_in_history)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    const auto& db = schrodinger::rdkit_extensions::MonomerDatabase::instance();
+    auto add_reused = [&]() {
+        sk.addFromString("CHEM1{[Reused]}$$$$V2.0", Format::HELM);
+        return db.getMonomerSmiles("Reused", ChainType::CHEM).value();
+    };
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    const auto first = add_reused();
+    sk.clear();
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    const auto second = add_reused();
+    BOOST_REQUIRE_NE(first, second);
+    load_custom_monomers("[]", 0);
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), second);
+    sk.m_undo_stack->undo();
+    sk.m_undo_stack->undo();
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), first);
+    sk.m_undo_stack->redo();
+    sk.m_undo_stack->redo();
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), second);
+}
+
+/**
+ * Reconcile both sides of the undo stack, even when the current canvas is
+ * empty and the symbol has been reassigned since the snapshot was taken.
+ */
+BOOST_AUTO_TEST_CASE(test_database_change_with_undo_and_redo)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    const auto& db = schrodinger::rdkit_extensions::MonomerDatabase::instance();
+    const auto reused = db.getMonomerSmiles("Reused", ChainType::CHEM).value();
+    const auto moved = db.getMonomerSmiles("Moved", ChainType::CHEM).value();
+    sk.addFromString("CHEM1{[Reused]}$$$$V2.0", Format::HELM);
+    sk.clear();
+    sk.addFromString("CHEM1{[Moved]}$$$$V2.0", Format::HELM);
+    auto* stack = sk.m_undo_stack;
+    stack->undo();
+    BOOST_REQUIRE(sk.isEmpty());
+    const auto index = stack->index();
+    const auto count = stack->count();
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    BOOST_TEST(stack->index() == index);
+    BOOST_TEST(stack->count() == count);
+    stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "CHEM1{[Reused2]}$$$$V2.0");
+    // Immediately after undo, the new dictionary must know Reused2.
+    load_custom_monomers("[]", 0);
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), reused);
+    BOOST_TEST(stack->count() == count);
+    stack->redo();
+    BOOST_TEST(sk.isEmpty());
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    stack->redo();
+    BOOST_TEST(sk.getString(Format::HELM) == "CHEM1{[Moved2]}$$$$V2.0");
+    // Immediately after redo, the new dictionary must know Moved2.
+    load_custom_monomers("[]", 0);
+    check_single_inline_monomer(*sk.m_mol_model->getMol(), moved);
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    stack->undo();
+    stack->undo();
+    BOOST_TEST(sk.getString(Format::HELM) == "CHEM1{[Reused2]}$$$$V2.0");
+}
+
+/**
  * Monomers without a database structure can still be edited. The editor opens
  * with the existing polymer type selected and an empty drawing area.
  */
@@ -1657,12 +2038,16 @@ BOOST_AUTO_TEST_CASE(test_addTextToMolModel)
     const std::string MONOMERIC_STRING = "PEPTIDE1{D.E.F.G}$$$$V2.0";
     const std::string ATOMISTIC_STRING = "CCC";
 
+    auto* mono = sk.findChild<QAbstractButton*>("monomeric_btn");
+    auto* atom = sk.findChild<QAbstractButton*>("atomistic_btn");
     sk.setInterfaceType(InterfaceType::ATOMISTIC);
+    BOOST_TEST(!mono->isEnabled());
     BOOST_CHECK_THROW(sk.addTextToMolModel(MONOMERIC_STRING), std::exception);
     BOOST_CHECK_NO_THROW(sk.addTextToMolModel(ATOMISTIC_STRING));
     sk.clear();
 
     sk.setInterfaceType(InterfaceType::MONOMERIC);
+    BOOST_TEST(!atom->isEnabled());
     BOOST_CHECK_THROW(sk.addTextToMolModel(ATOMISTIC_STRING), std::exception);
     BOOST_CHECK_NO_THROW(sk.addTextToMolModel(MONOMERIC_STRING));
     sk.clear();

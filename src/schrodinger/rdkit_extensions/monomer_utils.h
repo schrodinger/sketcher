@@ -23,6 +23,9 @@ inline constexpr unsigned int NO_ATTACHMENT =
 /// of NO_ATTACHMENT for atoms without a map number.
 [[nodiscard]] std::vector<unsigned int> make_attch_map(const RDKit::ROMol& mol);
 
+/// Returns canonical monomer SMILES or the original string on failure.
+[[nodiscard]] std::string canonicalize_smiles(const std::string& smiles);
+
 void neutralizeAtoms(RDKit::ROMol& mol);
 
 } // namespace rdkit_extensions

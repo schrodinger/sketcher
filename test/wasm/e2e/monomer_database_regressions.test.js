@@ -13,14 +13,18 @@ import {
   expectCursor,
   expectDialog,
   getExportedHelm,
+  getExportedSmiles,
   isWidgetVisible,
+  loadStructure,
   pasteText,
   place,
   popupInfo,
+  redo,
   requireRect,
   screenshotView,
   selectAll,
   setViewportSize,
+  undo,
   waitAtoms,
   widgetState,
 } from './e2e_helpers.js';
@@ -63,6 +67,55 @@ async function expectTable(page, symbols) {
   expect(await monomerDatabaseSymbolsExceptCoreAnalogs(page)).toEqual(symbols);
   await closeMonomerDatabase(page);
 }
+
+test('SKETCH-2860: replacing a monomer definition preserves the connected structure on the canvas', async ({
+  page,
+}) => {
+  const helm = 'PEPTIDE1{A.[Aib].G}$$$$V2.0';
+  await loadDatabase(page, 'mixed_monomers.json');
+  await loadStructure(page, helm);
+  expect((await waitAtoms(page, 3)).map((atom) => atom.label)).toEqual(['A', 'Aib', 'G']);
+  expect(await getExportedHelm(page)).toBe(helm);
+  const smiles = await getExportedSmiles(page);
+  expect(smiles).toBeTruthy();
+
+  // The replacement database uses Aib for a different structure. The existing
+  // residue keeps its original chemistry and both backbone connections.
+  await loadDatabase(page, 'changed_smiles_monomers.json');
+  expect((await waitAtoms(page, 3)).map((atom) => atom.label)).toEqual(['A', '***', 'G']);
+  expect(await getExportedHelm(page)).toMatch(/^PEPTIDE1\{A\.\[.+\]\.G\}\$\$\$\$V2\.0$/);
+  expect(await getExportedSmiles(page)).toBe(smiles);
+
+  // Reloading the original definition resolves the inline residue in place.
+  await loadDatabase(page, 'mixed_monomers.json');
+  expect((await waitAtoms(page, 3)).map((atom) => atom.label)).toEqual(['A', 'Aib', 'G']);
+  expect(await getExportedHelm(page)).toBe(helm);
+});
+
+test('SKETCH-2860: a database upload on an empty canvas reconciles both undo and redo history', async ({
+  page,
+}) => {
+  await loadDatabase(page, 'chem_monomers.json');
+  await loadStructure(page, 'CHEM1{[CHM2]}$$$$V2.0');
+  expect(await getExportedSmiles(page)).toBe('CC');
+  await clear(page);
+  await loadStructure(page, 'CHEM1{[CHM3]}$$$$V2.0');
+  expect(await getExportedSmiles(page)).toBe('CCC');
+  await undo(page);
+  await waitAtoms(page, 0);
+
+  // CHM2 now names the former CHM3, and the former CHM2 is RenamedCHM2.
+  await loadDatabase(page, 'reassigned_chem_monomers.json');
+  await waitAtoms(page, 0);
+  await undo(page);
+  expect(await getExportedHelm(page)).toBe('CHEM1{[RenamedCHM2]}$$$$V2.0');
+  expect(await getExportedSmiles(page)).toBe('CC');
+  await redo(page);
+  await waitAtoms(page, 0);
+  await redo(page);
+  expect(await getExportedHelm(page)).toBe('CHEM1{[CHM2]}$$$$V2.0');
+  expect(await getExportedSmiles(page)).toBe('CCC');
+});
 
 test('SKETCH-2870: defaults and successive database replacements refresh the Monomer Database table', async ({
   page,
