@@ -661,3 +661,22 @@
    fun:_ZN7QThread5startENS_8PriorityE
    fun:_ZN23QFileSystemModelPrivateC*Ev
 }
+# test_monomer_database_update_from_worker_thread starts and joins a std::thread
+# to update the monomer database off the GUI thread. As with the thread above,
+# glibc keeps the joined thread's TLS block with its cached stack, so whether
+# Valgrind reports it as possibly lost depends on what the process does after
+# the join. Restrict this to that test so that other threads remain visible.
+{
+   Monomer database worker thread TLS - false positive
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:calloc
+   fun:calloc
+   fun:allocate_dtv
+   fun:_dl_allocate_tls
+   fun:allocate_stack
+   fun:pthread_create@@GLIBC_2.34
+   fun:_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE
+   ...
+   fun:_ZN47test_monomer_database_update_from_worker_thread11test_methodEv
+}

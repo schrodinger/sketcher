@@ -2,6 +2,7 @@
 
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,6 +33,7 @@ namespace schrodinger
 namespace rdkit_extensions
 {
 enum class ChainType;
+template <class KeyType, class ValueType> class LruCache;
 
 /**
  * Whether the symbol represents an unknown HELM amino acid or base.
@@ -345,6 +347,11 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
 
     sqlite3* m_core_monomers_db = nullptr;
     sqlite3* m_custom_monomers_db = nullptr;
+
+    // Results of getMonomerInfo, including symbols that aren't in the
+    // database, keyed by chain type and trimmed symbol. Held by pointer so
+    // that this header doesn't need to include lru_cache.h.
+    std::unique_ptr<LruCache<std::string, MonomerInfo>> m_monomer_info_cache;
 
     // Cache for enumerated core SMILES to monomer symbol and chain type.
     mutable std::optional<enumerated_core_smiles_map_t>

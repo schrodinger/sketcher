@@ -38,6 +38,7 @@
 #include "sqlite3.h"
 
 #include "schrodinger/rdkit_extensions/capture_rdkit_log.h"
+#include "schrodinger/rdkit_extensions/lru_cache.h"
 #include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h" // ChainType
 #include "schrodinger/rdkit_extensions/monomer_core_query.h"
@@ -55,6 +56,9 @@ namespace
 {
 using schrodinger::rdkit_extensions::ChainType;
 using schrodinger::rdkit_extensions::MonomerInfo;
+
+// The maximum number of getMonomerInfo results to cache
+constexpr std::size_t MONOMER_INFO_CACHE_SIZE = 100;
 
 constexpr std::pair<std::string_view, ChainType> unknown_residues[] = {
     {"X", ChainType::PEPTIDE}, {"N", ChainType::RNA}};
@@ -983,7 +987,9 @@ boost::signals2::scoped_connection MonomerDatabase::subscribeToChanges(
 }
 
 MonomerDatabase::MonomerDatabase() :
-    m_core_monomers_db{create_default_monomers_db().release()}
+    m_core_monomers_db{create_default_monomers_db().release()},
+    m_monomer_info_cache{std::make_unique<LruCache<std::string, MonomerInfo>>(
+        MONOMER_INFO_CACHE_SIZE)}
 {
     if (auto path = getMonomerDbPath(); path.has_value()) {
         try {
@@ -1101,14 +1107,7 @@ std::vector<std::string> MonomerDatabase::getDbFields() const
 opt_string_t MonomerDatabase::getMonomerSmiles(const std::string& monomer_id,
                                                ChainType polymer_type) const
 {
-    auto sql = get_monomer_query_sql(polymer_type, smiles_column);
-
-    auto smiles_getter = [](sqlite3_stmt* stmt) -> opt_string_t {
-        return std::make_optional(_sqlite3_column_cstring(stmt, 0));
-    };
-
-    return get_info_from_database(m_custom_monomers_db, m_core_monomers_db, sql,
-                                  smiles_getter, boost::trim_copy(monomer_id));
+    return getMonomerInfo(monomer_id, polymer_type).smiles;
 }
 
 std::optional<MonomerID>
@@ -1299,6 +1298,13 @@ MonomerDatabase::getMonomerDefinitions(bool include_core) const
 MonomerInfo MonomerDatabase::getMonomerInfo(const std::string& monomer_id,
                                             ChainType polymer_type) const
 {
+    const auto trimmed_id = boost::trim_copy(monomer_id);
+    const auto cache_key =
+        fmt::format("{}:{}", static_cast<int>(polymer_type), trimmed_id);
+    if (const auto* cached = m_monomer_info_cache->get(cache_key)) {
+        return *cached;
+    }
+
     // We don't want "SELECT *", as that would include the "ID" column,
     // which is meaningless and not part of the MonomerInfo schema.
     auto fields = fmt::format("{}", fmt::join(getDbFields(), ", "));
@@ -1309,20 +1315,23 @@ MonomerInfo MonomerDatabase::getMonomerInfo(const std::string& monomer_id,
         return read_monomer_info_row(stmt);
     };
 
-    if (auto ret = get_info_from_database(
-            m_custom_monomers_db, m_core_monomers_db, sql, monomer_info_getter,
-            boost::trim_copy(monomer_id));
+    if (auto ret =
+            get_info_from_database(m_custom_monomers_db, m_core_monomers_db,
+                                   sql, monomer_info_getter, trimmed_id);
         ret.has_value()) {
+        m_monomer_info_cache->put(cache_key, *ret);
         return *ret;
     }
 
     // if not found, return a MonomerInfo with just the type and symbol
     // set (symbol is trimmed). This combination of fields is what we
     // use to generate hashes, and each pair must be unique in the DB.
-    return MonomerInfo{
-        .symbol = boost::trim_copy(monomer_id),
+    MonomerInfo missing{
+        .symbol = trimmed_id,
         .polymer_type = toString(polymer_type),
     };
+    m_monomer_info_cache->put(cache_key, missing);
+    return missing;
 }
 
 MonomerInfo
@@ -1994,6 +2003,7 @@ MonomerDatabase::getComplexMonomerQueries() const
 
 void MonomerDatabase::onDatabaseChanged()
 {
+    m_monomer_info_cache->clear();
     m_enumerated_core_smiles_cache.reset();
     m_monomer_smiles_signature_cache.clear();
     m_core_rgroup_smiles_cache.reset();
