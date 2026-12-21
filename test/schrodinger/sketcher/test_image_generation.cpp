@@ -166,7 +166,6 @@ BOOST_AUTO_TEST_CASE(test_smiles_monomer_asterisks_are_centered)
                 // and bead fill, independently of Qt's font metrics.
                 for (int bead = 0; bead < 2; ++bead) {
                     QRect fill_bounds;
-                    QRect ink_bounds;
                     for (int y = bead * image.height() / 2;
                          y < (bead + 1) * image.height() / 2; ++y) {
                         for (int x = 0; x < image.width(); ++x) {
@@ -174,12 +173,24 @@ BOOST_AUTO_TEST_CASE(test_smiles_monomer_asterisks_are_centered)
                             const QRect pixel(x, y, 1, 1);
                             if (color == CHEM_MONOMER_RECT_COLOR) {
                                 fill_bounds |= pixel;
-                            } else if (color == MONOMER_LABEL_TEXT_COLOR) {
-                                ink_bounds |= pixel;
                             }
                         }
                     }
                     BOOST_REQUIRE(!fill_bounds.isEmpty());
+                    // Antialiased small glyphs need not have any pixels of
+                    // the exact font color. Look for darker pixels inside
+                    // the bead, excluding its outline and edge antialiasing.
+                    const auto interior = fill_bounds.adjusted(1, 1, -1, -1);
+                    QRect ink_bounds;
+                    for (int y = interior.top(); y <= interior.bottom(); ++y) {
+                        for (int x = interior.left(); x <= interior.right();
+                             ++x) {
+                            if (image.pixelColor(x, y).lightness() <
+                                CHEM_MONOMER_RECT_COLOR.lightness()) {
+                                ink_bounds |= QRect(x, y, 1, 1);
+                            }
+                        }
+                    }
                     BOOST_REQUIRE(!ink_bounds.isEmpty());
                     const auto delta = QRectF(ink_bounds).center() -
                                        QRectF(fill_bounds).center();
