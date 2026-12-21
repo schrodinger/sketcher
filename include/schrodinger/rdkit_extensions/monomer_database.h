@@ -2,6 +2,7 @@
 
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,7 +12,6 @@
 #include <vector>
 
 #include "schrodinger/rdkit_extensions/definitions.h"
-#include "schrodinger/container/lru_cache.hpp"
 
 #include <boost/noncopyable.hpp>
 #include <boost/filesystem/path.hpp>
@@ -33,6 +33,7 @@ namespace schrodinger
 namespace rdkit_extensions
 {
 enum class ChainType;
+template <class KeyType, class ValueType> class LruCache;
 
 /**
  * Whether the symbol represents an unknown HELM amino acid or base.
@@ -41,8 +42,6 @@ RDKIT_EXTENSIONS_API bool is_unknown_monomer(std::string_view symbol,
                                              ChainType chain_type);
 
 using opt_string_t = std::optional<std::string>;
-
-inline constexpr unsigned int MONOMER_INFO_CACHE_SIZE = 100;
 
 // Returns path of custom monomer database if it exists, otherwise returns
 RDKIT_EXTENSIONS_API std::optional<std::string> getMonomerDbPath();
@@ -349,9 +348,10 @@ class RDKIT_EXTENSIONS_API MonomerDatabase : public boost::noncopyable
     sqlite3* m_core_monomers_db = nullptr;
     sqlite3* m_custom_monomers_db = nullptr;
 
-    // Keyed by chain type and trimmed symbol.
-    mutable std::optional<container::lru_cache<std::string, MonomerInfo>>
-        m_monomer_info_cache{std::in_place, MONOMER_INFO_CACHE_SIZE};
+    // Results of getMonomerInfo, including symbols that aren't in the
+    // database, keyed by chain type and trimmed symbol. Held by pointer so
+    // that this header doesn't need to include lru_cache.h.
+    std::unique_ptr<LruCache<std::string, MonomerInfo>> m_monomer_info_cache;
 
     // Cache for enumerated core SMILES to monomer symbol and chain type.
     mutable std::optional<enumerated_core_smiles_map_t>
