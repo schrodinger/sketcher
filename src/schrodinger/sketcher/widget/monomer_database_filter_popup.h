@@ -44,7 +44,8 @@ class SKETCHER_API MonomerDatabaseFilterPopup
     /**
      * Show the popup next to its anchor, initialized from the given filter
      */
-    void showPopup(const MonomerDatabaseFilter& filter);
+    void showPopup(const MonomerDatabaseFilter& filter,
+                   MonomerDbPolymerType allowed = MonomerDbPolymerType::ALL);
 
     /**
      * Move the open popup next to its anchor, e.g. after the anchor moved or
@@ -110,6 +111,7 @@ class SKETCHER_API MonomerDatabaseFilterPopup
 
     std::unique_ptr<Ui::MonomerDatabaseFilterPopup> m_ui;
     MonomerDatabaseFilter m_filter;
+    MonomerDbPolymerType m_allowed = MonomerDbPolymerType::ALL;
     // The Monomer Database popup's filter button
     QPointer<QWidget> m_anchor;
 };

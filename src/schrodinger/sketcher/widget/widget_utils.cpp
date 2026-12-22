@@ -7,7 +7,11 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QEvent>
+#include <QPainter>
+#include <QPicture>
+#include <QPixmap>
 #include <QPointer>
+#include <QRectF>
 #include <QScreen>
 
 namespace schrodinger
@@ -65,6 +69,35 @@ class PopupButtonStateFilter : public QObject
 };
 
 } // namespace
+
+QPixmap render_picture_to_pixmap(const QPicture& picture,
+                                 const QSize& target_size,
+                                 qreal device_pixel_ratio)
+{
+    const QRectF source_rect = picture.boundingRect();
+    if (picture.isNull() || target_size.isEmpty() || source_rect.isEmpty()) {
+        return {};
+    }
+    QPixmap pixmap(target_size * device_pixel_ratio);
+    pixmap.setDevicePixelRatio(device_pixel_ratio);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHints(QPainter::Antialiasing |
+                               QPainter::TextAntialiasing |
+                               QPainter::SmoothPixmapTransform);
+        const qreal scale =
+            std::min(target_size.width() / source_rect.width(),
+                     target_size.height() / source_rect.height());
+        const auto scaled_size = source_rect.size() * scale;
+        // center the picture
+        painter.translate((target_size.width() - scaled_size.width()) / 2.0,
+                          (target_size.height() - scaled_size.height()) / 2.0);
+        painter.scale(scale, scale);
+        painter.drawPicture(-source_rect.topLeft(), picture);
+    }
+    return pixmap;
+}
 
 void configure_button_popup(QAbstractButton* button, QWidget* popup)
 {

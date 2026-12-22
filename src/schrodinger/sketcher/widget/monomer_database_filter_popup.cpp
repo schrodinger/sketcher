@@ -106,11 +106,13 @@ MonomerDatabaseFilterPopup::MonomerDatabaseFilterPopup(QWidget* anchor,
 
 MonomerDatabaseFilterPopup::~MonomerDatabaseFilterPopup() = default;
 
-void MonomerDatabaseFilterPopup::showPopup(const MonomerDatabaseFilter& filter)
+void MonomerDatabaseFilterPopup::showPopup(const MonomerDatabaseFilter& filter,
+                                           MonomerDbPolymerType allowed)
 {
     if (!m_anchor) {
         return;
     }
+    m_allowed = allowed;
     m_filter = filter;
     updateWidgets();
     show_popup_next_to_widget(this, m_anchor);
@@ -171,7 +173,7 @@ void MonomerDatabaseFilterPopup::onNaturalAnalogChanged()
 
 void MonomerDatabaseFilterPopup::onClearAllClicked()
 {
-    m_filter = MonomerDatabaseFilter();
+    m_filter = MonomerDatabaseFilter(m_allowed);
     onFilterEdited();
 }
 
@@ -187,7 +189,9 @@ void MonomerDatabaseFilterPopup::updateWidgets()
         auto* combo = m_ui->polymer_type_combo;
         QSignalBlocker blocker(combo);
         QList<QVariant> checked_data;
+        int row = 0;
         for (auto polymer_type : POLYMER_TYPE_ITEMS) {
+            combo->setItemEnabled(row++, has_flag(m_allowed, polymer_type));
             if (has_flag(m_filter.getPolymerTypes(), polymer_type)) {
                 checked_data.append(static_cast<unsigned>(polymer_type));
             }

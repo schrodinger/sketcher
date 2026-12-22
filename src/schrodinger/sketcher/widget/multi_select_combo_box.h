@@ -63,6 +63,8 @@ class SKETCHER_API MultiSelectComboBox : public QComboBox
      */
     void setItemChecked(int index, bool checked);
 
+    void setItemEnabled(int index, bool enabled);
+
     /**
      * @return Whether the item at the given index is checked
      */
