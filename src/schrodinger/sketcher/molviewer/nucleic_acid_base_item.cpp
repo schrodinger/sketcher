@@ -100,8 +100,8 @@ void NucleicAcidBaseItem::updateCachedData()
                         border_height,
                         MONOMER_PREDICTIVE_HIGHLIGHTING_THICKNESS);
     auto main_label_rect = m_border_path.boundingRect();
-    m_main_label_left_baseline =
-        center_text_in_rect(m_main_label_text, *main_label_fm, main_label_rect);
+    m_main_label_left_baseline = center_text_in_rect(
+        m_main_label_text, m_main_label_font, main_label_rect);
     set_path_to_diamond(m_shape, border_width, border_height,
                         border_pen_width / 2.0);
     m_bounding_rect = m_shape.boundingRect();

@@ -53,7 +53,7 @@ void NucleicAcidSugarItem::updateCachedData()
     set_path_to_rect(m_predictive_highlighting_path, border_rect,
                      MONOMER_PREDICTIVE_HIGHLIGHTING_THICKNESS);
     m_main_label_left_baseline =
-        center_text_in_rect(m_main_label_text, *main_label_fm, border_rect);
+        center_text_in_rect(m_main_label_text, m_main_label_font, border_rect);
     m_bounding_rect =
         rect_expanded_by_half_pen_width(border_rect, border_pen_width);
     set_path_to_rect(m_shape, border_rect, border_pen_width / 2.0);
