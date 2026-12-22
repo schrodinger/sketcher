@@ -1912,6 +1912,28 @@ BOOST_AUTO_TEST_CASE(test_database_change_with_undo_and_redo)
 }
 
 /**
+ * Converting back to monomeric after a database change must not restore
+ * monomers whose symbols now name a different structure.
+ */
+BOOST_AUTO_TEST_CASE(test_database_change_after_conversion_to_atomistic)
+{
+    ResetMonomerDatabase reset_db;
+    auto& sk = *TestWidgetFixture::get();
+    sk.setInterfaceType(InterfaceType::ATOMISTIC_OR_MONOMERIC);
+    load_custom_monomers(OLD_CUSTOM_MONOMERS_JSON, 5);
+    sk.addFromString("CHEM1{[Reused]}$$$$V2.0", Format::HELM);
+    auto* model = sk.m_mol_model;
+    model->convertBetweenAtomisticAndMonomeric();
+    BOOST_REQUIRE(!model->isMonomeric());
+    const auto atomistic = sk.getString(Format::SMILES);
+    load_custom_monomers(NEW_CUSTOM_MONOMERS_JSON, 6);
+    model->convertBetweenAtomisticAndMonomeric();
+    BOOST_TEST(sk.getString(Format::HELM) == "CHEM1{[Reused2]}$$$$V2.0");
+    model->convertBetweenAtomisticAndMonomeric();
+    BOOST_TEST(sk.getString(Format::SMILES) == atomistic);
+}
+
+/**
  * Monomers without a database structure can still be edited. The editor opens
  * with the existing polymer type selected and an empty drawing area.
  */
