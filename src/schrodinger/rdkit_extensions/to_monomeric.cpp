@@ -28,6 +28,7 @@
 #include <rdkit/GraphMol/Substruct/SubstructMatch.h>
 #include <rdkit/GraphMol/SubstanceGroup.h>
 
+#include "schrodinger/rdkit_extensions/monomer_attachment_points.h"
 #include "schrodinger/rdkit_extensions/monomer_database.h"
 #include "schrodinger/rdkit_extensions/monomer_core_query.h"
 #include "schrodinger/rdkit_extensions/monomer_mol.h"
@@ -1386,6 +1387,58 @@ void checkBackboneAttachmentPointsUsedOnce(const std::vector<Linkage>& linkages)
                             "more than one linkage",
                             attchpt, monomer_idx));
         }
+    };
+    for (const auto& link : linkages) {
+        check(link.monomer_idx1, link.attach_from);
+        check(link.monomer_idx2, link.attach_to);
+    }
+}
+
+/*
+ * Handle linkages that use an attachment point which the database monomer
+ * assigned to one of their ends doesn't define. For example, R_Me has no R2, so
+ * it can't be followed by another residue; the real structure is probably a
+ * larger monomer that only complex mode can identify.
+ *
+ * Outside of complex mode, throw so that the conversion is retried in complex
+ * mode. In complex mode there is nothing left to retry, so forget the database
+ * match instead; the monomer will then be represented by a SMILES monomer
+ * that has the attachment points that are actually used.
+ */
+void handleLinkagesWithUndefinedAttachmentPoints(
+    const RDKit::ROMol& atomistic_mol, std::vector<MonomerMatch>& monomers,
+    const std::vector<Linkage>& linkages, bool complex_mode,
+    MonomerInfoCache& monomer_info_cache)
+{
+    auto check = [&](unsigned int monomer_idx, unsigned int attchpt) {
+        auto& monomer = monomers[monomer_idx];
+        // Linkage detection can change the attachment points of a monomer
+        // (e.g. by finding an R3), so a monomer that wasn't found in the
+        // database earlier may be found now; check that match too.
+        if (!findMonomerIdForBuild(atomistic_mol, monomer,
+                                   monomer_info_cache)) {
+            return;
+        }
+        const auto& id = *monomer.database_id;
+        auto points = get_attachment_points_for_res(id.symbol, id.chain_type);
+        if (std::ranges::any_of(points, [&](const auto& point) {
+                return point.first == static_cast<int>(attchpt);
+            })) {
+            return;
+        }
+        if (!complex_mode) {
+            throw std::runtime_error(
+                fmt::format("Monomer {} has no attachment point R{} but is "
+                            "linked through it",
+                            id.symbol, attchpt));
+        }
+        PRINT("Monomer {} has no attachment point R{}; using SMILES\n",
+              id.symbol, attchpt);
+        // Record the lookup as failed so that it isn't repeated.
+        monomer.failed_lookup_signature =
+            MonomerLookupSignature{monomer.atom_indices, monomer.r1, monomer.r2,
+                                   monomer.r3, monomer.terminal_atom};
+        monomer.database_id.reset();
     };
     for (const auto& link : linkages) {
         check(link.monomer_idx1, link.attach_from);
@@ -2786,6 +2839,8 @@ smartsBasedToMonomeric(RDKit::RWMol& atomistic_mol, bool complex_mode,
     if (!complex_mode) {
         checkBackboneAttachmentPointsUsedOnce(linkages);
     }
+    handleLinkagesWithUndefinedAttachmentPoints(
+        atomistic_mol, monomers, linkages, complex_mode, monomer_info_cache);
     orderMonomers(atomistic_mol, monomers, linkages);
 
     auto allow_smiles = complex_mode;
