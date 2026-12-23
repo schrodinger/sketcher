@@ -874,6 +874,57 @@ BOOST_AUTO_TEST_CASE(TestAtomisticConversionWithMultiAtomLeavingGroupMultiMatch)
     BOOST_TEST(!has_atom_map_numbers(*linked_atomistic));
 }
 
+BOOST_AUTO_TEST_CASE(TestMonomericConversionWithChiralRGroupAnchor)
+{
+    ResetMonomerDatabase reset_db;
+
+    // The atom that attaches the R1 group to the core is a stereocenter whose
+    // hydrogen is written as an atom. Parsing the R group removes that
+    // hydrogen with removeHs, which leaves an H count on the stereocenter and
+    // then deletes the attachment point next to it. Make sure the R group
+    // still matches, and that its stereochemistry is still compared.
+    constexpr std::string_view custom_json = R"JSON([
+        {
+            "symbol": "ChR",
+            "polymer_type": "PEPTIDE",
+            "natural_analog": "X",
+            "smiles": "[N-]=[N+]=[N:4]CSC(=O)[C@H:1](C)F",
+            "core_smiles": "*CSC(*)=O |$_R4;;;;_R1;$|",
+            "rgroups": "{\"R1\":\"*[C@]([H])(C)F |$_R1;;;;$|\",\"R4\":\"*N=[N+]=[N-] |$_R4;;;$|\"}",
+            "name": "Chiral R group",
+            "monomer_type": "Backbone",
+            "author": "Example",
+            "pdbcode": "CHR"
+        }
+    ])JSON";
+
+    auto& monomer_db = MonomerDatabase::instance();
+    monomer_db.loadMonomersFromJson(custom_json);
+
+    // Alanine is bonded in place of the R4 group, so the monomer can only be
+    // identified from its core and its remaining R1 group
+    auto monomer_mol = to_rdkit(
+        "PEPTIDE1{A}|PEPTIDE2{[ChR]}$PEPTIDE1,PEPTIDE2,1:R1-1:R4$$$V2.0",
+        Format::HELM);
+    auto atomistic_mol = toAtomistic(*monomer_mol);
+    BOOST_TEST(RDKit::MolToSmiles(*atomistic_mol) ==
+               "C[C@H](F)C(=O)SCN[C@@H](C)C(=O)O");
+
+    bool try_residue_info = false;
+    auto roundtrip = toMonomeric(*atomistic_mol, try_residue_info);
+    BOOST_TEST(
+        to_string(*roundtrip, Format::HELM) ==
+        "PEPTIDE1{A}|PEPTIDE2{[ChR]}$PEPTIDE2,PEPTIDE1,1:R4-1:R1$$$V2.0");
+
+    // The same structure with the R group's stereocenter inverted
+    auto inverted_mol =
+        to_rdkit("C[C@@H](F)C(=O)SCN[C@@H](C)C(=O)O", Format::SMILES);
+    auto inverted_monomeric = toMonomeric(*inverted_mol, try_residue_info);
+    auto inverted_helm = to_string(*inverted_monomeric, Format::HELM);
+    BOOST_TEST(inverted_helm.find("[ChR]") == std::string::npos);
+    BOOST_TEST(inverted_helm.find("C[C@@H](F)") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(TestHelmImportWithCustomMonomerFromSql)
 {
     // Test the SQL loading path without PDBCODE (optional field).

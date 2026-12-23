@@ -1371,7 +1371,8 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
      * @param to_be_changed Whether do_func updates the RDKit molecule,
      * the non-molecular objects, or both.  If this value includes
      * WhatChanged::MOLECULE, then update_molecule_on_change() will be called
-     * automatically after do_func is executed.  If this value includes
+     * automatically after do_func is executed, as will
+     * adjustHCountsAfterEdit().  If this value includes
      * WhatChanged::NON_MOL_OBJS, then updateNonMolecularMetadata() will be
      * called automatically.
      * @param cache_conversion Remember both sides of an atomistic/monomeric
@@ -1381,6 +1382,38 @@ class SKETCHER_API MolModel : public AbstractUndoableModel
                                  const QString& description,
                                  const WhatChangedType to_be_changed,
                                  bool cache_conversion = false);
+
+    /**
+     * The pre-edit state of an atom whose H count RDKit won't update on its
+     * own, so it may need to be adjusted after an edit
+     */
+    struct AtomHCountBeforeEdit {
+        AtomTag tag;
+        const RDKit::Atom* atom;
+        // From rdkit_extensions::get_aromatic_heteroatom_h_balance
+        std::optional<int> aromatic_h_balance;
+    };
+
+    /**
+     * @return the state of every non-query atom with no valence violation that
+     * has a fixed (explicit) H count or is an aromatic heteroatom
+     */
+    std::vector<AtomHCountBeforeEdit> getAtomsWithFixedHCounts() const;
+
+    /**
+     * Update the fixed H counts of atoms after an edit:
+     *  - remove fixed Hs from atoms that gained a valence violation. See
+     *    rdkit_extensions::release_h_count_causing_valence_violation.
+     *  - add fixed Hs to aromatic heteroatoms that lost valence, as in a
+     *    pyrrole N that loses a substituent. See
+     *    rdkit_extensions::restore_aromatic_heteroatom_h_count.
+     * Atoms that were removed or replaced during the edit are skipped.
+     *
+     * @param atoms_before_edit The return value of getAtomsWithFixedHCounts
+     * from before the edit
+     */
+    void adjustHCountsAfterEdit(
+        const std::vector<AtomHCountBeforeEdit>& atoms_before_edit);
 
     /**
      * @return a copy of the MolModel state
