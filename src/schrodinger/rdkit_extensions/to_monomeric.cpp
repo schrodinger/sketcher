@@ -772,6 +772,103 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
         }
     };
 
+    // Fallback for linkers that are not in the database, such as a staple
+    // that connects two side chains. Cut the path in two places: each side
+    // keeps as much of the path as still gives a standard amino acid, and
+    // everything in between becomes a new monomer. Returns false if no such
+    // pair of cuts exists.
+    auto partition_with_linker = [&](const RDKit::RWMol& fragment1,
+                                     const std::vector<int>& path1,
+                                     const RDKit::RWMol& fragment2,
+                                     const std::vector<int>& path2,
+                                     unsigned int monomer_idx1,
+                                     unsigned int monomer_idx2) {
+        static const std::string_view standard_symbols{"ACDEFGHIKLMNPQRSTVWY"};
+        // Is the monomer left after cutting at this bond, with hydrogen in
+        // place of the far side, a standard amino acid?
+        auto is_standard_amino_acid = [&](const RDKit::ROMol& fragment,
+                                          int near_atom_idx, int far_atom_idx) {
+            RDKit::RWMol probe(fragment);
+            deleteFarAtoms(probe, near_atom_idx, far_atom_idx);
+            probe.updatePropertyCache(false);
+            auto id = findHelmSymbolBySmiles(probe);
+            return id && id->chain_type == ChainType::PEPTIDE &&
+                   id->symbol.size() == 1 &&
+                   standard_symbols.find(id->symbol) != std::string_view::npos;
+        };
+
+        auto* ring_info = fragment1.getRingInfo();
+        // Bond i joins path[i] and path[i + 1]; find the farthest bond
+        // from each end at which a standard amino acid is left.
+        std::optional<size_t> cut1;
+        std::optional<size_t> cut2;
+        for (size_t i = 0; i + 1 < path1.size(); i++) {
+            auto* bond = fragment1.getBondBetweenAtoms(path1[i], path1[i + 1]);
+            if (ring_info->numBondRings(bond->getIdx()) != 0) {
+                continue;
+            }
+            // The bond order is not stored in the link between monomers, so a
+            // double or triple bond would become a single bond on a roundtrip.
+            if (bond->getBondType() != RDKit::Bond::SINGLE) {
+                continue;
+            }
+            if (is_standard_amino_acid(fragment1, path1[i], path1[i + 1])) {
+                cut1 = i;
+            }
+            // Monomer 2 grows towards lower path indices, so keep the first.
+            if (!cut2 &&
+                is_standard_amino_acid(fragment2, path2[i + 1], path2[i])) {
+                cut2 = i;
+            }
+        }
+        // The linker must have at least two atoms, one for each attachment.
+        if (!cut1 || !cut2 || *cut2 < *cut1 + 2) {
+            return false;
+        }
+        PRINT("linker cuts {}-{} and {}-{}\n", path1[*cut1], path1[*cut1 + 1],
+              path2[*cut2 + 1], path2[*cut2]);
+
+        auto test_mol1 =
+            make_test_mol(fragment1, path1[*cut1], path1[*cut1 + 1]);
+        auto test_mol2 =
+            make_test_mol(fragment2, path2[*cut2 + 1], path2[*cut2]);
+        auto ref_idx_of = [](const RDKit::ROMol& frag, int atom_idx) {
+            return frag.getAtomWithIdx(atom_idx)->getProp<unsigned int>(
+                REFERENCE_IDX);
+        };
+        auto linker_r1 = ref_idx_of(fragment1, path1[*cut1 + 1]);
+        auto linker_r2 = ref_idx_of(fragment2, path2[*cut2]);
+        // Which monomer is processed first depends on the iteration order of
+        // an unordered container, so connect R1 to the lower monomer index to
+        // make the result the same on every platform.
+        if (monomer_idx1 > monomer_idx2) {
+            std::swap(linker_r1, linker_r2);
+        }
+
+        update_monomer(monomer_idx1, fragment1, *test_mol1, path1[*cut1]);
+        update_monomer(monomer_idx2, fragment2, *test_mol2, path2[*cut2 + 1]);
+
+        MonomerMatch linker;
+        linker.r1 = linker_r1;
+        linker.r2 = linker_r2;
+        auto linker_idx = static_cast<unsigned int>(monomers.size());
+        for (auto at_idx : candidate_atoms) {
+            auto* atom = atomistic_mol.getAtomWithIdx(at_idx);
+            if (!atom->hasProp(MONOMER_IDX)) {
+                atom->setProp<unsigned int>(MONOMER_IDX, linker_idx);
+                linker.atom_indices.push_back(at_idx);
+            }
+        }
+        atomistic_mol.getAtomWithIdx(linker_r1)->setProp<unsigned int>(
+            ATTACH_NUM, 1);
+        atomistic_mol.getAtomWithIdx(linker_r2)->setProp<unsigned int>(
+            ATTACH_NUM, 2);
+        monomers.push_back(std::move(linker));
+        PRINT("linker monomer {}: {}\n", linker_idx,
+              fmt::join(monomers.back().atom_indices, " "));
+        return true;
+    };
+
     // ---- Main body of function ----
 
     PRINT("\npartitionLinkingSidechain\n");
@@ -844,7 +941,11 @@ void partitionLinkingSidechain(const RDKit::ROMol& atomistic_mol,
     if (cut_candidates.empty() ||
         (cut_candidates.size() > 1 &&
          cut_candidates[0].score == cut_candidates[1].score)) {
-        throw std::runtime_error("Couldn't find partition");
+        if (!partition_with_linker(*fragment1, path1, *fragment2, path2,
+                                   monomer_idx1, monomer_idx2)) {
+            throw std::runtime_error("Couldn't find partition");
+        }
+        return;
     }
     auto& cut = cut_candidates.front();
     update_monomer(monomer_idx1, *fragment1, *cut.test_mol1,

@@ -555,6 +555,40 @@ BOOST_AUTO_TEST_CASE(TestAutoDetectIfNoResidueInfo)
     }
 }
 
+BOOST_AUTO_TEST_CASE(TestToMonomericLinkerBetweenSidechains)
+{
+    // Two alanines joined through their side chains by a linker that is not in
+    // the monomer database. Neither alanine can be separated from the linker by
+    // a single cut that gives a database monomer, so each should keep only
+    // what makes it a standard amino acid and the rest becomes a new monomer.
+    auto smiles = "CC(=O)N[C@@H](CCc1ccc(CC[C@H](NC(C)=O)C(N)=O)cc1)C(N)=O";
+    boost::shared_ptr<RDKit::ROMol> atomistic_mol(RDKit::SmilesToMol(smiles));
+    boost::shared_ptr<RDKit::RWMol> monomer_mol;
+    BOOST_REQUIRE_NO_THROW(monomer_mol = toMonomeric(*atomistic_mol));
+    auto helm_result = to_string(*monomer_mol, Format::HELM);
+    BOOST_TEST(helm_result ==
+               "PEPTIDE1{[ac].[O=C([C@H](C[*:3])N[*:1])[*:2]].[am]}|"
+               "PEPTIDE2{[ac].[O=C([C@H](C[*:3])N[*:1])[*:2]].[am]}|"
+               "PEPTIDE3{[c1cc(C[*:2])ccc1C[*:1]]}$PEPTIDE1,PEPTIDE3,2:R3-1:R1|"
+               "PEPTIDE2,PEPTIDE3,2:R3-1:R2$$$V2.0");
+
+    // The conversion back to atomistic must give the original molecule
+    auto roundtrip = toAtomistic(*monomer_mol);
+    BOOST_TEST(RDKit::MolToSmiles(*roundtrip) ==
+               RDKit::MolToSmiles(*atomistic_mol));
+}
+
+BOOST_AUTO_TEST_CASE(TestToMonomericLinkerDoubleBondBoundary)
+{
+    // Same as above, but the side chains are joined to the linker through
+    // CB=CG double bonds (vinylglycine-like). Cutting those bonds would leave
+    // standard alanines, but the double bonds would become single bonds on a
+    // roundtrip, so the linker is not partitioned.
+    auto smiles = "CC(=O)N[C@@H](C=Cc1ccc(C=C[C@H](NC(C)=O)C(N)=O)cc1)C(N)=O";
+    boost::shared_ptr<RDKit::ROMol> atomistic_mol(RDKit::SmilesToMol(smiles));
+    BOOST_CHECK_THROW(toMonomeric(*atomistic_mol), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(TestNoAtomsToMonomeric)
 {
     // Test that we handle empty molecules correctly
