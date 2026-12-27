@@ -18,8 +18,8 @@ namespace sketcher
 {
 
 /**
- * Prepare an RDKit molecule for use in the sketcher, including generation
- * of 2D coordinates and certain updates dealing with stereochemistry.
+ * Prepare an RDKit molecule for editing by normalizing hydrogen counts,
+ * generating 2D coordinates and updating stereochemistry.
  *
  * @param mol The molecule to prepare for use in the sketcher
  */

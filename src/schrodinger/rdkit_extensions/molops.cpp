@@ -13,7 +13,10 @@
 #include <rdkit/GraphMol/ROMol.h>
 #include <rdkit/GraphMol/RWMol.h>
 #include <rdkit/GraphMol/SubstanceGroup.h>
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -26,6 +29,8 @@ namespace schrodinger
 {
 namespace rdkit_extensions
 {
+
+static constexpr int CARBON_ATOMIC_NUMBER{6};
 
 namespace
 {
@@ -92,8 +97,144 @@ void addHs(RDKit::RWMol& mol, std::vector<unsigned> atom_ids)
     rdkit_extensions::compute2DCoords(mol, frozen_ids);
 }
 
+/**
+ * Let RDKit infer the atom's H count from valence if it would infer the atom's
+ * current total H count. Otherwise, leave the atom unchanged. Note that this
+ * also applies to an atom with no explicit Hs that disallows implicit Hs.
+ *
+ * This is needed because RDKit's SMILES and molblock parsers (for bracket atoms
+ * such as [C@@H] and for wedged stereocenters) and RDKit's removeHs (for
+ * stereocenters and atoms that disallow implicit Hs) store H counts as fixed
+ * counts, and RDKit never changes a fixed count when a bond is later added to
+ * the atom. In the Sketcher, that makes drawing a fourth bond on a pasted
+ * stereocenter show a spurious valence error (SKETCH-2948).
+ *
+ * @param atom The atom to update
+ * @param fixed_hs_to_keep The number of fixed Hs that should stay fixed. Only
+ * the fixed Hs beyond this number are handed to RDKit.
+ */
+static void
+make_h_count_implicit_if_redundant(RDKit::Atom& atom,
+                                   unsigned int fixed_hs_to_keep = 0)
+{
+    // A radical's H count can't be inferred from valence, and a query atom's
+    // H count may be part of the query
+    if (atom.getAtomicNum() <= 1 || atom.hasQuery() ||
+        atom.getNumRadicalElectrons() != 0) {
+        return;
+    }
+    // Aromatic heteroatoms can use H counts to specify protonation or
+    // distinguish tautomers, as in [nH] and [nH+], and RDKit can't infer them,
+    // so they keep a fixed H count. If an edit leaves such an atom with too
+    // many Hs, release_h_count_causing_valence_violation removes the excess,
+    // and if it leaves too few, restore_aromatic_heteroatom_h_count adds them.
+    if (atom.getIsAromatic() && atom.getAtomicNum() != CARBON_ATOMIC_NUMBER) {
+        return;
+    }
+    // A query bond has no definite bond order, so the H count can't be
+    // inferred from valence
+    auto bonds = atom.getOwningMol().atomBonds(&atom);
+    if (std::any_of(bonds.begin(), bonds.end(),
+                    [](const auto* bond) { return bond->hasQuery(); })) {
+        return;
+    }
+
+    // Only hand the count to RDKit if it would infer the same number of Hs.
+    // Otherwise (e.g. [CH4]C or [PH4]C), the fixed count is meaningful.
+    const auto explicit_hs = atom.getNumExplicitHs();
+    const auto total_hs = atom.getTotalNumHs();
+    const bool no_implicit = atom.getNoImplicit();
+    atom.setNumExplicitHs(std::min(explicit_hs, fixed_hs_to_keep));
+    atom.setNoImplicit(false);
+    atom.updatePropertyCache(/* strict = */ false);
+    if (atom.getTotalNumHs() != total_hs) {
+        atom.setNumExplicitHs(explicit_hs);
+        atom.setNoImplicit(no_implicit);
+        atom.updatePropertyCache(/* strict = */ false);
+    }
+}
+
+void make_redundant_h_counts_implicit(RDKit::ROMol& mol)
+{
+    for (auto* atom : mol.atoms()) {
+        if (atom->getNumExplicitHs() != 0) {
+            make_h_count_implicit_if_redundant(*atom);
+        }
+    }
+}
+
+void release_h_count_causing_valence_violation(RDKit::Atom& atom)
+{
+    if (atom.hasQuery()) {
+        return;
+    }
+    const auto explicit_hs = atom.getNumExplicitHs();
+    const bool no_implicit = atom.getNoImplicit();
+    auto remaining_hs = explicit_hs;
+    while (remaining_hs > 0 && atom.hasValenceViolation()) {
+        atom.setNumExplicitHs(--remaining_hs);
+        atom.updatePropertyCache(/* strict = */ false);
+    }
+    if (atom.hasValenceViolation()) {
+        // The fixed Hs weren't the cause of the violation, so keep them
+        atom.setNumExplicitHs(explicit_hs);
+        atom.setNoImplicit(no_implicit);
+        atom.updatePropertyCache(/* strict = */ false);
+        return;
+    }
+    // If RDKit would infer the remaining count (e.g. a non-aromatic N that
+    // lost its only H), let it do so in case a later edit removes a bond
+    make_h_count_implicit_if_redundant(atom);
+}
+
+std::optional<int> get_aromatic_heteroatom_h_balance(const RDKit::Atom& atom)
+{
+    if (!atom.getIsAromatic() || atom.getAtomicNum() <= 1 ||
+        atom.getAtomicNum() == CARBON_ATOMIC_NUMBER || atom.hasQuery()) {
+        return std::nullopt;
+    }
+    int non_aromatic_valence = 0;
+    for (const auto* bond : atom.getOwningMol().atomBonds(&atom)) {
+        if (bond->hasQuery()) {
+            return std::nullopt;
+        }
+        if (bond->getBondType() != RDKit::Bond::AROMATIC) {
+            non_aromatic_valence +=
+                static_cast<int>(std::lround(bond->getValenceContrib(&atom)));
+        }
+    }
+    return non_aromatic_valence + static_cast<int>(atom.getNumExplicitHs()) +
+           static_cast<int>(atom.getNumRadicalElectrons()) -
+           atom.getFormalCharge();
+}
+
+void restore_aromatic_heteroatom_h_count(RDKit::Atom& atom,
+                                         const int h_balance_before_edit)
+{
+    const auto h_balance = get_aromatic_heteroatom_h_balance(atom);
+    if (!h_balance.has_value() || *h_balance >= h_balance_before_edit) {
+        return;
+    }
+    const auto explicit_hs = atom.getNumExplicitHs();
+    atom.setNumExplicitHs(explicit_hs + h_balance_before_edit - *h_balance);
+    atom.updatePropertyCache(/* strict = */ false);
+    if (atom.hasValenceViolation()) {
+        // The atom can't hold the Hs, so leave it as it was
+        atom.setNumExplicitHs(explicit_hs);
+        atom.updatePropertyCache(/* strict = */ false);
+    }
+}
+
 void removeHs(RDKit::RWMol& rdk_mol)
 {
+    // RDKit's removeHs records some removed Hs as fixed H counts on the heavy
+    // atoms (e.g. on stereocenters), so note the current counts. Atom objects
+    // that aren't removed keep their addresses.
+    std::unordered_map<const RDKit::Atom*, unsigned int> initial_explicit_hs;
+    for (const auto* atom : rdk_mol.atoms()) {
+        initial_explicit_hs.emplace(atom, atom->getNumExplicitHs());
+    }
+
     RDKit::MolOps::RemoveHsParameters ps;
 
     // We always remove H on queries; for sketcher import, all atoms are created
@@ -111,6 +252,16 @@ void removeHs(RDKit::RWMol& rdk_mol)
     RDKit::MolOps::removeHs(rdk_mol, ps, sanitize);
 
     rdk_mol.updatePropertyCache(false);
+
+    // Only touch the counts that the removal added, so that fixed counts the
+    // caller set deliberately (e.g. [nH], [CH4], or the [CH2] in [H][CH2]C)
+    // are kept
+    for (auto* atom : rdk_mol.atoms()) {
+        const auto initial_hs = initial_explicit_hs.at(atom);
+        if (atom->getNumExplicitHs() > initial_hs) {
+            make_h_count_implicit_if_redundant(*atom, initial_hs);
+        }
+    }
 }
 
 void removeHs(RDKit::RWMol& rdk_mol, std::vector<unsigned> atom_ids)

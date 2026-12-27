@@ -11,8 +11,13 @@
 
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
 #include <vector>
 
+#include <rdkit/GraphMol/QueryBond.h>
+#include <rdkit/GraphMol/QueryOps.h>
 #include <rdkit/GraphMol/RDKitBase.h>
 #include <rdkit/GraphMol/SmilesParse/SmilesParse.h>
 #include <rdkit/GraphMol/SmilesParse/SmilesWrite.h>
@@ -20,6 +25,8 @@
 
 #include "test_common.h"
 #include "schrodinger/rdkit_extensions/atomistic_conversions.h"
+#include "schrodinger/rdkit_extensions/convert.h"
+#include "schrodinger/rdkit_extensions/coord_utils.h"
 #include "schrodinger/rdkit_extensions/helm/to_rdkit.h"
 #include "schrodinger/rdkit_extensions/helm/to_string.h"
 #include "schrodinger/rdkit_extensions/molops.h"
@@ -27,7 +34,13 @@
 using boost::test_tools::per_element;
 
 using schrodinger::rdkit_extensions::ExtractMolFragment;
+using schrodinger::rdkit_extensions::Format;
+using schrodinger::rdkit_extensions::get_aromatic_heteroatom_h_balance;
+using schrodinger::rdkit_extensions::make_redundant_h_counts_implicit;
+using schrodinger::rdkit_extensions::release_h_count_causing_valence_violation;
 using schrodinger::rdkit_extensions::removeHs;
+using schrodinger::rdkit_extensions::restore_aromatic_heteroatom_h_count;
+using schrodinger::rdkit_extensions::to_rdkit;
 
 namespace
 {
@@ -87,6 +100,8 @@ BOOST_AUTO_TEST_CASE(test_partial_removeHs)
 namespace bdata = boost::unit_test::data;
 
 BOOST_TEST_DONT_PRINT_LOG_VALUE(std::vector<unsigned int>)
+BOOST_TEST_DONT_PRINT_LOG_VALUE(Format)
+BOOST_TEST_DONT_PRINT_LOG_VALUE(std::optional<int>)
 
 BOOST_DATA_TEST_CASE(test_extract_atoms,
                      bdata::make(std::vector<std::vector<unsigned int>>{
@@ -455,6 +470,303 @@ BOOST_DATA_TEST_CASE(TestRemoveHsPreservesHydrides,
     removeHs(*mol);
 
     BOOST_TEST(RDKit::MolToSmiles(*mol) == test_smiles);
+}
+
+/**
+ * @return the given text parsed with to_rdkit, with an up-to-date property
+ * cache
+ */
+static boost::shared_ptr<RDKit::RWMol>
+get_mol(const std::string& text, const Format format = Format::SMILES)
+{
+    auto mol = to_rdkit(text, format);
+    mol->updatePropertyCache(/* strict = */ false);
+    return mol;
+}
+
+BOOST_DATA_TEST_CASE(
+    test_make_redundant_h_counts_implicit,
+    bdata::make(
+        std::vector<std::tuple<std::string, unsigned int, unsigned int>>{
+            {"[C@@H](F)(Cl)Br", 0, 1},
+            {"C[CH2]C", 1, 2},
+            {"C[NH3+]", 1, 3},
+        }),
+    smiles, atom_idx, expected_hs)
+{
+    auto mol = get_mol(smiles);
+    const auto* atom = mol->getAtomWithIdx(atom_idx);
+    BOOST_REQUIRE_EQUAL(atom->getNumExplicitHs(), expected_hs);
+    const auto chiral_tag = atom->getChiralTag();
+
+    make_redundant_h_counts_implicit(*mol);
+    BOOST_TEST(atom->getNumExplicitHs() == 0);
+    BOOST_TEST(!atom->getNoImplicit());
+    BOOST_TEST(atom->getTotalNumHs() == expected_hs);
+    BOOST_CHECK(atom->getChiralTag() == chiral_tag);
+    BOOST_TEST(RDKit::MolToSmiles(*mol) ==
+               RDKit::MolToSmiles(*get_mol(smiles)));
+}
+
+BOOST_DATA_TEST_CASE(test_make_redundant_h_counts_implicit_preserves_counts,
+                     bdata::make(std::vector<std::tuple<std::string, Format>>{
+                         // aromatic heteroatoms
+                         {"[nH]1cccc1", Format::SMILES},
+                         {"[nH+]1ccccc1", Format::SMILES},
+                         // radical
+                         {"[CH3]", Format::SMILES},
+                         // counts that RDKit wouldn't infer
+                         {"[PH4]C", Format::SMILES},
+                         {"[CH4]C", Format::SMILES},
+                         // query atom
+                         {"[CH3]C", Format::SMARTS},
+                     }),
+                     text, format)
+{
+    auto mol = get_mol(text, format);
+    const auto* atom = mol->getAtomWithIdx(0);
+    const auto explicit_hs = atom->getNumExplicitHs();
+    BOOST_REQUIRE(explicit_hs > 0);
+    const auto no_implicit = atom->getNoImplicit();
+
+    make_redundant_h_counts_implicit(*mol);
+    BOOST_TEST(atom->getNumExplicitHs() == explicit_hs);
+    BOOST_TEST(atom->getNoImplicit() == no_implicit);
+}
+
+BOOST_AUTO_TEST_CASE(test_make_redundant_h_counts_implicit_skips_query_bonds)
+{
+    auto mol = get_mol("C[CH2]C");
+    RDKit::QueryBond query_bond(RDKit::Bond::SINGLE);
+    query_bond.setQuery(RDKit::makeSingleOrAromaticBondQuery());
+    mol->replaceBond(0, &query_bond);
+    const auto* atom = mol->getAtomWithIdx(1);
+    BOOST_REQUIRE(!atom->hasQuery());
+    BOOST_REQUIRE_EQUAL(atom->getNumExplicitHs(), 2);
+
+    make_redundant_h_counts_implicit(*mol);
+    BOOST_TEST(atom->getNumExplicitHs() == 2);
+    BOOST_TEST(atom->getNoImplicit());
+}
+
+/**
+ * RDKit's removeHs leaves a fixed H count on a stereocenter whose H atom is
+ * removed. Make sure that both removeHs overloads hand that count back to
+ * RDKit, without disturbing the stereochemistry or any protected H atoms.
+ */
+BOOST_DATA_TEST_CASE(test_removeHs_leaves_no_fixed_h_count_on_stereocenter,
+                     bdata::make({false, true}), remove_selected_hs)
+{
+    const std::string smiles = "FC[C@H](Cl)Br";
+    const unsigned int stereocenter_idx = 2;
+    auto mol = get_mol(smiles);
+    make_redundant_h_counts_implicit(*mol);
+    const auto* stereocenter = mol->getAtomWithIdx(stereocenter_idx);
+    BOOST_REQUIRE_EQUAL(stereocenter->getNumExplicitHs(), 0);
+    const auto chiral_tag = stereocenter->getChiralTag();
+    BOOST_REQUIRE(chiral_tag != RDKit::Atom::CHI_UNSPECIFIED);
+    const auto expected_smiles = RDKit::MolToSmiles(*mol);
+
+    schrodinger::rdkit_extensions::compute2DCoords(*mol);
+    schrodinger::rdkit_extensions::addHs(*mol);
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 8);
+    if (remove_selected_hs) {
+        // Only remove the stereocenter's H, so the CH2 Hs are protected
+        removeHs(*mol, {stereocenter_idx});
+        BOOST_TEST(mol->getNumAtoms() == 7);
+        for (auto* atom : mol->atoms()) {
+            BOOST_TEST(atom->getIsotope() == 0);
+        }
+        BOOST_TEST(mol->getAtomWithIdx(1)->getDegree() == 4);
+    } else {
+        removeHs(*mol);
+        BOOST_TEST(mol->getNumAtoms() == 5);
+        BOOST_TEST(RDKit::MolToSmiles(*mol) == expected_smiles);
+    }
+    BOOST_TEST(stereocenter->getNumExplicitHs() == 0);
+    BOOST_TEST(!stereocenter->getNoImplicit());
+    BOOST_TEST(stereocenter->getTotalNumHs() == 1);
+    BOOST_CHECK(stereocenter->getChiralTag() == chiral_tag);
+}
+
+/**
+ * removeHs only changes the H counts that the removal itself added, so
+ * deliberately fixed counts elsewhere in the molecule are kept
+ */
+BOOST_AUTO_TEST_CASE(test_removeHs_keeps_other_fixed_h_counts)
+{
+    auto mol = get_mol("[CH4]C[nH]1cccc1");
+    const auto* methane_carbon = mol->getAtomWithIdx(0);
+    const auto* nitrogen = mol->getAtomWithIdx(2);
+    BOOST_REQUIRE_EQUAL(methane_carbon->getNumExplicitHs(), 4);
+    BOOST_REQUIRE_EQUAL(nitrogen->getNumExplicitHs(), 1);
+    removeHs(*mol);
+    BOOST_TEST(methane_carbon->getNumExplicitHs() == 4);
+    BOOST_TEST(methane_carbon->getNoImplicit());
+    BOOST_TEST(nitrogen->getNumExplicitHs() == 1);
+    BOOST_TEST(nitrogen->getNoImplicit());
+}
+
+/**
+ * If an atom has both a fixed H count and an H atom, removeHs only lets RDKit
+ * infer the H that it removed, so the fixed count is kept
+ */
+BOOST_AUTO_TEST_CASE(test_removeHs_keeps_fixed_h_count_on_atom_with_h_atom)
+{
+    RDKit::SmilesParserParams params;
+    params.removeHs = false;
+    std::unique_ptr<RDKit::RWMol> mol(RDKit::SmilesToMol("[H][CH2]C", params));
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 3);
+    BOOST_REQUIRE_EQUAL(mol->getAtomWithIdx(1)->getNumExplicitHs(), 2);
+
+    removeHs(*mol);
+    BOOST_REQUIRE_EQUAL(mol->getNumAtoms(), 2);
+    const auto* carbon = mol->getAtomWithIdx(0);
+    BOOST_TEST(carbon->getNumExplicitHs() == 2);
+    BOOST_TEST(carbon->getNumImplicitHs() == 1);
+    BOOST_TEST(!carbon->getNoImplicit());
+}
+
+/**
+ * Parse the text, then bond a new carbon to the specified atom
+ * @return the parsed molecule
+ */
+static boost::shared_ptr<RDKit::RWMol>
+get_mol_with_new_bond(const std::string& text, const unsigned int atom_idx,
+                      const Format format = Format::SMILES)
+{
+    auto mol = get_mol(text, format);
+    const auto new_atom_idx = mol->addAtom(new RDKit::Atom(6), false, true);
+    mol->addBond(atom_idx, new_atom_idx, RDKit::Bond::SINGLE);
+    mol->updatePropertyCache(/* strict = */ false);
+    return mol;
+}
+
+BOOST_AUTO_TEST_CASE(test_release_h_count_aromatic_nh)
+{
+    auto mol = get_mol_with_new_bond("[nH]1cccc1", 0);
+    auto* atom = mol->getAtomWithIdx(0);
+    BOOST_REQUIRE(atom->hasValenceViolation());
+    release_h_count_causing_valence_violation(*atom);
+    BOOST_TEST(atom->getTotalNumHs() == 0);
+    BOOST_TEST(atom->getIsAromatic());
+    BOOST_TEST(atom->getNoImplicit());
+    BOOST_TEST(!atom->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_release_h_count_hypervalent)
+{
+    auto mol = get_mol_with_new_bond("C[PH4]", 1);
+    auto* atom = mol->getAtomWithIdx(1);
+    BOOST_REQUIRE(atom->hasValenceViolation());
+    release_h_count_causing_valence_violation(*atom);
+    BOOST_TEST(atom->getNumExplicitHs() == 3);
+    BOOST_TEST(atom->getNoImplicit());
+    BOOST_TEST(!atom->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_release_h_count_makes_remaining_count_implicit)
+{
+    auto mol = get_mol_with_new_bond("C[NH]C", 1);
+    auto* atom = mol->getAtomWithIdx(1);
+    BOOST_REQUIRE_EQUAL(atom->getNumExplicitHs(), 1);
+    BOOST_REQUIRE(atom->hasValenceViolation());
+    release_h_count_causing_valence_violation(*atom);
+    BOOST_TEST(atom->getTotalNumHs() == 0);
+    BOOST_TEST(!atom->getNoImplicit());
+    BOOST_TEST(!atom->hasValenceViolation());
+
+    // Since RDKit now infers the H count, removing the new bond restores the H
+    mol->removeBond(1, 3);
+    mol->updatePropertyCache(/* strict = */ false);
+    BOOST_TEST(atom->getTotalNumHs() == 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_release_h_count_restores_hs_that_are_not_the_cause)
+{
+    auto mol = get_mol_with_new_bond("C[CH](C)(C)C", 1);
+    auto* atom = mol->getAtomWithIdx(1);
+    BOOST_REQUIRE_EQUAL(atom->getDegree(), 5);
+    BOOST_REQUIRE(atom->hasValenceViolation());
+    release_h_count_causing_valence_violation(*atom);
+    BOOST_TEST(atom->getNumExplicitHs() == 1);
+    BOOST_TEST(atom->getNoImplicit());
+    BOOST_TEST(atom->hasValenceViolation());
+}
+
+BOOST_DATA_TEST_CASE(
+    test_get_aromatic_heteroatom_h_balance,
+    bdata::make(std::vector<std::tuple<std::string, std::optional<int>>>{
+        {"[nH]1cccc1", 1},
+        {"Cn1cccc1", 1},
+        {"[n-]1cccc1", 1},
+        {"n1ccccc1", 0},
+        {"[nH+]1ccccc1", 0},
+        {"C[n+]1ccccc1", 0},
+        {"o1cccc1", 0},
+        {"c1ccccc1", std::nullopt},
+        {"CN", std::nullopt},
+    }),
+    smiles, expected_balance)
+{
+    auto mol = get_mol(smiles);
+    const auto* atom = mol->getAtomWithIdx(smiles.starts_with("C") ? 1 : 0);
+    BOOST_TEST(get_aromatic_heteroatom_h_balance(*atom) == expected_balance);
+}
+
+BOOST_AUTO_TEST_CASE(test_get_aromatic_heteroatom_h_balance_ignores_queries)
+{
+    BOOST_TEST(!get_aromatic_heteroatom_h_balance(
+                    *get_mol("[nH]1cccc1", Format::SMARTS)->getAtomWithIdx(0))
+                    .has_value());
+}
+
+BOOST_AUTO_TEST_CASE(test_restore_aromatic_heteroatom_h_count)
+{
+    auto mol = get_mol("Cn1cccc1");
+    auto* nitrogen = mol->getAtomWithIdx(1);
+    const auto h_balance = get_aromatic_heteroatom_h_balance(*nitrogen);
+    BOOST_REQUIRE(h_balance.has_value());
+    mol->removeAtom(0u);
+    mol->updatePropertyCache(/* strict = */ false);
+    BOOST_REQUIRE_EQUAL(nitrogen->getTotalNumHs(), 0);
+
+    restore_aromatic_heteroatom_h_count(*nitrogen, *h_balance);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+    BOOST_TEST(RDKit::MolToSmiles(*mol) == "c1cc[nH]c1");
+
+    // The balance is now restored, so a second call does nothing
+    restore_aromatic_heteroatom_h_count(*nitrogen, *h_balance);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_restore_aromatic_heteroatom_h_count_never_removes_hs)
+{
+    auto mol = get_mol("[nH]1cccc1");
+    auto* nitrogen = mol->getAtomWithIdx(0);
+    restore_aromatic_heteroatom_h_count(*nitrogen, 0);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_restore_aromatic_heteroatom_h_count_avoids_violation)
+{
+    auto mol = get_mol("[nH]1cccc1");
+    auto* nitrogen = mol->getAtomWithIdx(0);
+    // Asking for a second H would give the N a valence violation
+    restore_aromatic_heteroatom_h_count(*nitrogen, 2);
+    BOOST_TEST(nitrogen->getTotalNumHs() == 1);
+    BOOST_TEST(!nitrogen->hasValenceViolation());
+}
+
+BOOST_AUTO_TEST_CASE(test_release_h_count_ignores_queries)
+{
+    auto mol = get_mol_with_new_bond("[CH3]C", 0, Format::SMARTS);
+    auto* atom = mol->getAtomWithIdx(0);
+    BOOST_REQUIRE(atom->hasQuery());
+    release_h_count_causing_valence_violation(*atom);
+    BOOST_TEST(atom->getNumExplicitHs() == 3);
+    BOOST_TEST(atom->getNoImplicit());
 }
 
 BOOST_DATA_TEST_CASE(TestExtractMolFragmentWithPolymerGroups,

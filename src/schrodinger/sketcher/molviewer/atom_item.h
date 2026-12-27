@@ -115,6 +115,12 @@ class SKETCHER_API AtomItem : public AbstractAtomOrMonomerItem
      */
     bool labelIsVisible() const;
 
+    /**
+     * Return whether this atom is currently showing a valence error indicator.
+     * This reflects the cached state from the last updateCachedData call.
+     */
+    bool valenceErrorIsVisible() const;
+
     QRectF getChiralityLabelRect() const;
     QString getChiralityLabelText() const;
 

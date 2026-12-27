@@ -347,6 +347,7 @@ void prepare_mol(RDKit::ROMol& mol)
 {
     // Make sure valences are available.
     mol.updatePropertyCache(false);
+    rdkit_extensions::make_redundant_h_counts_implicit(mol);
 
     mark_input_crossed_double_bonds(mol);
 

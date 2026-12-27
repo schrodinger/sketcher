@@ -962,6 +962,7 @@ std::string sketcher_inspect_scene()
         }
         if (const auto* atom_item = dynamic_cast<const AtomItem*>(item)) {
             result["chiralityText"] = atom_item->getChiralityLabelText();
+            result["valenceError"] = atom_item->valenceErrorIsVisible();
         }
         atoms.append(result);
     }
